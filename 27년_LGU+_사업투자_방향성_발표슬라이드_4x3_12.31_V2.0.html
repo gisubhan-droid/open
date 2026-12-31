@@ -1,0 +1,3442 @@
+<!DOCTYPE html>
+<html lang="ko"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>’27년 LG유플러스 사업투자 방향성 및 협력사 대응 전략 (8장, 4:3) - 링크맥스㈜</title>
+  <!-- LG Smart_H2.0 웹폰트 -->
+  <link rel="stylesheet" href="https://gisubhan-droid.github.io/web-fonts/stylesheet.css">
+  <!-- Chart.js (3페이지 투자 규모 비교 막대 그래프) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer="" crossorigin="anonymous"></script>
+  <style>
+    /* ==========================================================================
+       1. Design Tokens & Base Reset
+       ========================================================================== */
+    :root {
+      --magenta: #C80064;
+      --magenta-dark: #9E004F;
+      --magenta-light: #FDF0F6;
+      --navy: #2B3A4A;
+      --navy-dark: #1E2936;
+      --gray-bar: #7F7F7F;
+      --dark: #222222;
+      --text: #333333;
+      --muted: #666666;
+      --bg-card: #F6F7F9;
+      --border: #DCE0E5;
+      --white: #FFFFFF;
+
+      --toolbar-bg: #101319;
+      --drawer-bg: #131720;
+      --drawer-border: #252A36;
+      --drawer-width: 252px;
+      --toolbar-height: 50px;
+
+      --font-bold: 'LG Smart_H2.0 Bold', 'LG Smart_H2.0', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+      --font-semi: 'LG Smart_H2.0 SemiBold', 'LG Smart_H2.0', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+      --font-reg: 'LG Smart_H2.0 Regular', 'LG Smart_H2.0', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      font-family: var(--font-reg);
+      background: #141720;
+      color: var(--text);
+      overflow: hidden;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    body.edit-mode {
+      user-select: text;
+    }
+
+    /* ==========================================================================
+       2. App Shell & Top Toolbar
+       ========================================================================== */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .toolbar {
+      min-height: var(--toolbar-height);
+      background: var(--toolbar-bg);
+      border-bottom: 1px solid #262C39;
+      color: #F3F4F6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      gap: 8px;
+      flex-shrink: 0;
+      z-index: 120;
+      flex-wrap: wrap;
+    }
+
+    .tb-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .hamburger-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid #303645;
+      background: #1D212B;
+      color: #F3F4F6;
+      font-size: 16px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: all 0.16s ease;
+    }
+    .hamburger-btn:hover {
+      background: #2A303E;
+      border-color: #4B5563;
+    }
+    .hamburger-btn.active {
+      background: rgba(200, 0, 100, 0.22);
+      border-color: var(--magenta);
+      color: #FF8AC2;
+    }
+
+    .brand-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-bold);
+      font-size: 13px;
+      color: #FFFFFF;
+      white-space: nowrap;
+      padding: 0 3px;
+    }
+
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--magenta);
+      box-shadow: 0 0 8px rgba(200, 0, 100, 0.8);
+      flex-shrink: 0;
+    }
+
+    .ratio-badge {
+      background: rgba(200, 0, 100, 0.18);
+      border: 1px solid rgba(200, 0, 100, 0.45);
+      color: #FF8AC2;
+      font-size: 10.5px;
+      font-family: var(--font-semi);
+      padding: 2px 8px;
+      border-radius: 99px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .slide-select-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .slide-select {
+      height: 31px;
+      background: #1D212B;
+      border: 1px solid #303645;
+      color: #F3F4F6;
+      border-radius: 7px;
+      padding: 0 8px;
+      font-family: var(--font-reg);
+      font-size: 11.8px;
+      max-width: 210px;
+      cursor: pointer;
+      outline: none;
+    }
+    .slide-select:focus {
+      border-color: var(--magenta);
+    }
+
+    .slide-counter {
+      background: #1D212B;
+      border: 1px solid #303645;
+      color: #E5E7EB;
+      font-family: var(--font-semi);
+      font-size: 11.2px;
+      padding: 5px 9px;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+
+    .tb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 31px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid #303645;
+      background: #1D212B;
+      color: #E5E7EB;
+      font-family: var(--font-semi);
+      font-size: 11.4px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.15s ease;
+    }
+    .tb-btn:hover {
+      background: #2A303E;
+      border-color: #4B5563;
+    }
+    .tb-btn:disabled {
+      opacity: 0.36;
+      cursor: not-allowed;
+    }
+    .tb-btn.icon-only {
+      width: 31px;
+      padding: 0;
+    }
+    .tb-btn.active-mode {
+      background: rgba(200, 0, 100, 0.24);
+      border-color: var(--magenta);
+      color: #FF99C8;
+    }
+    .tb-btn.anim-pulse {
+      background: rgba(59, 130, 246, 0.24);
+      border-color: #60A5FA;
+      color: #DBEAFE;
+    }
+    .tb-btn.magenta {
+      background: var(--magenta);
+      border-color: var(--magenta);
+      color: #FFFFFF;
+    }
+    .tb-btn.magenta:hover {
+      background: #DF0070;
+      border-color: #DF0070;
+    }
+    .tb-btn.edit-active {
+      background: #0F766E;
+      border-color: #14B8A6;
+      color: #FFFFFF;
+      box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.28);
+    }
+
+    /* Progress Bar */
+    .progress-track {
+      width: 100%;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.08);
+      flex-shrink: 0;
+      z-index: 110;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 12.5%;
+      background: linear-gradient(90deg, var(--magenta), #FF4EA3);
+      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Presentation Mode */
+    :fullscreen .stage-wrap,
+    :-webkit-full-screen .stage-wrap,
+    body.presentation-mode .stage-wrap {
+      background: #0B0D11;
+    }
+
+    :fullscreen .drawer,
+    :-webkit-full-screen .drawer,
+    body.presentation-mode .drawer {
+      position: fixed;
+      top: calc(var(--toolbar-height) + 3px);
+      bottom: 0;
+      left: 0;
+      z-index: 1250;
+      box-shadow: 12px 0 36px rgba(0, 0, 0, 0.65);
+    }
+    :fullscreen .drawer:not(.closed),
+    :-webkit-full-screen .drawer:not(.closed),
+    body.presentation-mode .drawer:not(.closed) {
+      display: flex !important;
+      width: var(--drawer-width);
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0);
+    }
+
+    /* ==========================================================================
+       3. Workspace: Left Slide Drawer + Right Stage
+       ========================================================================== */
+    .workspace {
+      flex: 1;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    .drawer-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.52);
+      z-index: 55;
+    }
+    body.mobile-mode .drawer-backdrop.open {
+      display: block;
+    }
+
+    .drawer {
+      width: var(--drawer-width);
+      background: var(--drawer-bg);
+      border-right: 1px solid var(--drawer-border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      overflow: hidden;
+      transition: width 0.22s ease, opacity 0.2s ease, transform 0.22s ease, border-color 0.2s ease;
+      z-index: 60;
+    }
+    .drawer.closed {
+      width: 0;
+      border-right-color: transparent;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .drawer-header {
+      padding: 11px 13px;
+      border-bottom: 1px solid #222734;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .drawer-header-title {
+      font-family: var(--font-bold);
+      font-size: 12px;
+      color: #E5E7EB;
+      white-space: nowrap;
+    }
+    .drawer-header-hint {
+      font-size: 10.5px;
+      color: #7D8596;
+      white-space: nowrap;
+    }
+
+    .drawer-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 9px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .drawer-list::-webkit-scrollbar { width: 6px; }
+    .drawer-list::-webkit-scrollbar-thumb { background: #2C3344; border-radius: 99px; }
+
+    .drawer-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1px solid #222734;
+      background: #1A1F2B;
+      color: #D1D5DB;
+      font-family: var(--font-reg);
+      font-size: 11.8px;
+      line-height: 1.3;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .drawer-item:hover {
+      background: #242A3A;
+      border-color: #364056;
+      color: #FFFFFF;
+    }
+    .drawer-item.active {
+      background: rgba(200, 0, 100, 0.22);
+      border-color: var(--magenta);
+      color: #FFFFFF;
+      font-family: var(--font-semi);
+      box-shadow: 0 4px 12px rgba(200, 0, 100, 0.18);
+    }
+
+    .drawer-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: #2A3142;
+      color: #E5E7EB;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-bold);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .drawer-item.active .drawer-num {
+      background: var(--magenta);
+      color: #FFFFFF;
+    }
+    .drawer-title {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Right Stage & 4:3 Canvas */
+    .stage-wrap {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #232836 0%, #141720 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+
+    .deck-wrapper {
+      position: relative;
+      width: 1024px;
+      height: 768px;
+      transform-origin: center center;
+      flex-shrink: 0;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+      background: var(--white);
+      border-radius: 5px;
+      overflow: hidden;
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      width: 1024px;
+      height: 768px;
+      background: var(--white);
+      display: none;
+      flex-direction: column;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .slide.active {
+      display: flex;
+      opacity: 1;
+      pointer-events: auto;
+      animation: slideFadeIn 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes slideFadeIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.992); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Staggered Entrance Animations */
+    .slide.active .anim-up {
+      animation: animUp 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .slide.active .anim-pop {
+      animation: animPop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    }
+    .d1 { animation-delay: 0.05s !important; }
+    .d2 { animation-delay: 0.12s !important; }
+    .d3 { animation-delay: 0.19s !important; }
+    .d4 { animation-delay: 0.26s !important; }
+    .d5 { animation-delay: 0.33s !important; }
+
+    @keyframes animUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes animPop {
+      from { opacity: 0; transform: scale(0.92); }
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    /* ==========================================================================
+       4. Slide Chrome (Top Two-Tone Bar, Header, Body, Footer)
+       ========================================================================== */
+    .top-bar {
+      display: flex;
+      width: 100%;
+      height: 11px;
+      flex-shrink: 0;
+    }
+    .top-bar .bar-m {
+      width: 70%;
+      background: linear-gradient(90deg, var(--magenta-dark), var(--magenta));
+    }
+    .top-bar .bar-g {
+      width: 30%;
+      background: var(--gray-bar);
+    }
+
+    .slide-header {
+      padding: 16px 36px 11px 36px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 1.5px solid var(--border);
+      flex-shrink: 0;
+      gap: 12px;
+      background: var(--white);
+    }
+
+    .header-title-wrap {
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+      min-width: 0;
+    }
+
+    .title-accent {
+      width: 7px;
+      height: 44px;
+      background: var(--magenta);
+      border-radius: 2px;
+      margin-top: 2px;
+      flex-shrink: 0;
+    }
+
+    .slide-title {
+      font-family: var(--font-bold);
+      font-size: 21.5px;
+      color: var(--dark);
+      line-height: 1.24;
+      letter-spacing: -0.3px;
+    }
+
+    .slide-subtitle {
+      font-size: 12.2px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .header-badge {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--gray-bar);
+      font-size: 11px;
+      font-family: var(--font-bold);
+      padding: 5px 12px;
+      border-radius: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .slide-body {
+      flex: 1;
+      padding: 14px 36px 12px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    .slide-footer {
+      height: 36px;
+      padding: 0 36px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+      background: #FAFBFC;
+    }
+
+    .footer-page {
+      font-family: var(--font-bold);
+      color: var(--magenta);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+
+    .footer-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Hover Reference Link Popover */
+    .ref-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+    .ref-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--white);
+      border: 1px solid #CFD5DF;
+      color: var(--navy);
+      font-family: var(--font-semi);
+      font-size: 10.5px;
+      padding: 2px 9px;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      white-space: nowrap;
+    }
+    .ref-wrap:hover .ref-trigger,
+    .ref-wrap.open .ref-trigger {
+      background: var(--magenta);
+      border-color: var(--magenta);
+      color: #FFFFFF;
+    }
+    .ref-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      width: 390px;
+      background: rgba(255, 255, 255, 0.98);
+      border: 1.5px solid var(--magenta);
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(18, 24, 34, 0.22);
+      padding: 12px 14px;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(6px);
+      transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+      z-index: 60;
+      text-align: left;
+    }
+    .ref-popover::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0;
+      bottom: -12px;
+      height: 12px;
+    }
+    .ref-wrap:hover .ref-popover,
+    .ref-wrap.open .ref-popover {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+    .ref-pop-title {
+      font-family: var(--font-bold);
+      font-size: 11.5px;
+      color: var(--magenta-dark);
+      margin-bottom: 8px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ref-pop-sub {
+      font-family: var(--font-reg);
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .ref-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ref-list li {
+      font-size: 11.2px;
+      line-height: 1.4;
+      color: var(--text);
+    }
+    .ref-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--navy);
+      text-decoration: none;
+      font-family: var(--font-semi);
+      transition: color 0.15s ease;
+    }
+    .ref-link:hover {
+      color: var(--magenta);
+      text-decoration: underline;
+    }
+    .ref-tag {
+      display: inline-block;
+      background: var(--magenta-light);
+      color: var(--magenta-dark);
+      border: 1px solid rgba(200, 0, 100, 0.28);
+      font-family: var(--font-bold);
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .ref-tag.internal {
+      background: #EEF2F6;
+      color: var(--navy);
+      border-color: rgba(43, 58, 74, 0.25);
+    }
+
+    /* Term Glossary Popover Variant */
+    .ref-wrap.gloss-wrap .ref-trigger {
+      color: var(--navy);
+      border-color: #C7D1DE;
+      background: #F4F7FA;
+    }
+    .ref-wrap.gloss-wrap:hover .ref-trigger,
+    .ref-wrap.gloss-wrap.open .ref-trigger {
+      background: var(--navy);
+      border-color: var(--navy);
+      color: #FFFFFF;
+    }
+    .ref-wrap.gloss-wrap .ref-popover {
+      width: 430px;
+      border-color: var(--navy);
+    }
+    .ref-wrap.gloss-wrap .ref-pop-title {
+      color: var(--navy);
+    }
+    .gloss-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 11.2px;
+      line-height: 1.44;
+      color: var(--text);
+    }
+    .gloss-term {
+      display: inline-block;
+      min-width: 82px;
+      text-align: center;
+      background: #EEF2F6;
+      color: var(--navy);
+      border: 1px solid rgba(43, 58, 74, 0.25);
+      font-family: var(--font-bold);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .gloss-desc { flex: 1; }
+
+    /* Inline Hover Term Tooltip */
+    .term-tip {
+      border-bottom: 1.5px dotted rgba(200, 0, 100, 0.52);
+      cursor: help;
+      border-radius: 2px;
+      transition: background-color 0.16s ease, border-bottom-color 0.16s ease;
+    }
+    .term-tip:hover,
+    .term-tip:focus-visible,
+    .term-tip.active-tip {
+      background-color: rgba(200, 0, 100, 0.11);
+      border-bottom-color: var(--magenta);
+      outline: none;
+    }
+    .card-head.magenta .term-tip,
+    .card-head.magenta-dark .term-tip,
+    .card-head:not(.magenta):not(.magenta-dark):not([style*="background"]) .term-tip,
+    .org-top .term-tip,
+    .staff-label .term-tip,
+    .bottom-insight-bar .term-tip {
+      border-bottom-color: rgba(255, 255, 255, 0.72);
+    }
+    .card-head.magenta .term-tip:hover,
+    .card-head.magenta-dark .term-tip:hover,
+    .card-head:not(.magenta):not(.magenta-dark):not([style*="background"]) .term-tip:hover,
+    .org-top .term-tip:hover,
+    .staff-label .term-tip:hover,
+    .bottom-insight-bar .term-tip:hover {
+      background-color: rgba(255, 255, 255, 0.22);
+      border-bottom-color: #FFFFFF;
+    }
+
+    .term-tooltip {
+      position: fixed;
+      top: 0; left: 0;
+      max-width: 320px;
+      min-width: 190px;
+      background: #141A24;
+      color: #FFFFFF;
+      border: 1.5px solid var(--magenta);
+      border-radius: 9px;
+      padding: 10px 13px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+      z-index: 3200;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(4px);
+      transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s;
+      font-family: var(--font-reg);
+      --arrow-x: 50%;
+    }
+    .term-tooltip.show {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+    .term-tooltip::before {
+      content: "";
+      position: absolute;
+      left: var(--arrow-x);
+      transform: translateX(-50%) rotate(45deg);
+      width: 9px; height: 9px;
+      background: #141A24;
+      border: 1.5px solid var(--magenta);
+    }
+    .term-tooltip.pos-top::before { bottom: -5.5px; border-top: none; border-left: none; }
+    .term-tooltip.pos-bottom::before { top: -5.5px; border-bottom: none; border-right: none; }
+    .term-tt-head { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+    .term-tt-badge { background: var(--magenta); color: #FFFFFF; font-family: var(--font-bold); font-size: 10.5px; padding: 1.5px 6.5px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+    .term-tt-label { font-family: var(--font-bold); font-size: 12.2px; color: #FFFFFF; line-height: 1.25; }
+    .term-tt-desc { font-size: 11.4px; line-height: 1.48; color: #E3E8F0; }
+
+    /* ==========================================================================
+       5. Slide 1: Cover Design
+       ========================================================================== */
+    .cover-slide {
+      flex-direction: row;
+      background: linear-gradient(135deg, #FFFFFF 0%, #FFF7FB 65%, #FDF0F6 100%);
+    }
+    .cover-left-strip {
+      width: 30px;
+      height: 100%;
+      background: linear-gradient(180deg, var(--magenta-dark) 0%, var(--magenta) 55%, #E01178 100%);
+      flex-shrink: 0;
+    }
+    .cover-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+    .cover-fx {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 0;
+    }
+    .fx-grid {
+      position: absolute;
+      top: 56px;
+      right: -48px;
+      width: 380px;
+      height: 380px;
+      opacity: 0.22;
+      animation: spinSlow 46s linear infinite;
+    }
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .cover-body {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      padding: 72px 58px 46px 58px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .cover-org1 { font-family: var(--font-semi); font-size: 16px; color: var(--gray-bar); }
+    .cover-org2 { font-family: var(--font-bold); font-size: 19px; color: var(--magenta); margin-top: 6px; }
+    .cover-divider {
+      width: 96px;
+      height: 5px;
+      border-radius: 3px;
+      background: linear-gradient(90deg, var(--magenta), #FF5AA8);
+      margin: 26px 0;
+    }
+    .cover-title {
+      font-family: var(--font-bold);
+      font-size: 42px;
+      color: var(--dark);
+      line-height: 1.26;
+      letter-spacing: -0.9px;
+      word-break: keep-all;
+    }
+    .cover-sub { font-size: 16px; color: var(--muted); margin-top: 18px; line-height: 1.5; }
+    .cover-tags {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin-top: 38px;
+      max-width: 680px;
+    }
+    .cover-tag {
+      background: rgba(255, 255, 255, 0.9);
+      border: 1.5px solid rgba(200, 0, 100, 0.55);
+      color: var(--magenta-dark);
+      font-family: var(--font-bold);
+      font-size: 14px;
+      padding: 13px 18px;
+      border-radius: 10px;
+      box-shadow: 0 6px 16px rgba(200, 0, 100, 0.08);
+    }
+    .cover-meta {
+      border-top: 1.5px solid var(--border);
+      padding-top: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-family: var(--font-semi);
+      color: var(--text);
+    }
+
+    /* ==========================================================================
+       6. Content Components
+       ========================================================================== */
+    .callout-banner {
+      background: linear-gradient(90deg, var(--magenta-light), #FFFFFF);
+      border: 1.2px solid var(--magenta);
+      border-left: 6px solid var(--magenta);
+      border-radius: 8px;
+      padding: 13px 18px;
+      flex-shrink: 0;
+    }
+    .callout-label { font-size: 12px; font-family: var(--font-bold); color: var(--magenta); margin-bottom: 4px; }
+    .callout-text { font-size: 13.8px; font-family: var(--font-bold); color: var(--dark); line-height: 1.45; word-break: keep-all; }
+
+    table.pt-table {
+      width: 100%;
+      flex: 1;
+      border-collapse: collapse;
+      font-size: 12.8px;
+      background: var(--white);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    table.pt-table th {
+      background: var(--navy);
+      color: #FFFFFF;
+      font-family: var(--font-bold);
+      padding: 12px 14px;
+      text-align: center;
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    table.pt-table th:first-child { background: var(--magenta); width: 17%; }
+    table.pt-table th:nth-child(2) { width: 24%; }
+    table.pt-table td {
+      padding: 13px 15px;
+      border: 1px solid var(--border);
+      vertical-align: middle;
+      line-height: 1.6;
+      word-break: keep-all;
+    }
+    table.pt-table tr:nth-child(even) td { background: var(--bg-card); }
+    table.pt-table td.col-cat { text-align: center; font-family: var(--font-bold); color: var(--magenta-dark); font-size: 13.5px; }
+    table.pt-table td.col-dir { text-align: center; font-family: var(--font-semi); color: var(--dark); font-size: 12.5px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; flex: 1; min-height: 0; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; flex: 1; min-height: 0; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; flex: 1; min-height: 0; }
+    .strat-grid-2x2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .card-white {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      box-shadow: 0 4px 14px rgba(18, 24, 34, 0.04);
+    }
+
+    .card-head {
+      background: var(--navy);
+      color: #FFFFFF;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-family: var(--font-bold);
+      line-height: 1.28;
+      flex-shrink: 0;
+    }
+    .card-head.magenta { background: linear-gradient(90deg, var(--magenta-dark), var(--magenta)); }
+    .card-head.magenta-dark { background: var(--magenta-dark); }
+
+    .card-body {
+      padding: 12px 14px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    .card-foot-tag {
+      margin-top: auto;
+      background: var(--magenta-light);
+      border: 1px solid rgba(200, 0, 100, 0.28);
+      color: var(--magenta-dark);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-family: var(--font-bold);
+      line-height: 1.35;
+      word-break: keep-all;
+      flex-shrink: 0;
+    }
+    .card-foot-tag.navy { background: #F1F4F8; border-color: #CDD6E2; color: var(--navy); }
+
+    .bottom-insight-bar {
+      background: linear-gradient(90deg, var(--navy-dark), var(--navy));
+      color: #FFFFFF;
+      border-radius: 8px;
+      padding: 11px 16px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
+      font-family: var(--font-semi);
+      flex-shrink: 0;
+    }
+    .insight-pill {
+      background: var(--magenta);
+      color: #FFFFFF;
+      font-size: 11px;
+      font-family: var(--font-bold);
+      padding: 4px 10px;
+      border-radius: 99px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .kpi-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; flex-shrink: 0; }
+    .kpi-box {
+      background: linear-gradient(180deg, #FFFFFF 0%, #FFF5FA 100%);
+      border: 1.5px solid var(--magenta);
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+      box-shadow: 0 6px 16px rgba(200, 0, 100, 0.07);
+    }
+    .kpi-val { font-family: var(--font-bold); font-size: 24px; color: var(--magenta); letter-spacing: -0.4px; }
+    .kpi-lbl { font-size: 11.2px; color: var(--muted); margin-top: 3px; font-family: var(--font-semi); }
+
+    .left-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+    .left-accent-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--magenta);
+      border-radius: 8px;
+      padding: 15px 17px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .left-accent-card h4 { font-family: var(--font-bold); font-size: 14px; color: var(--dark); }
+    .left-accent-card p { font-size: 12.4px; line-height: 1.55; color: var(--text); word-break: keep-all; }
+
+    .chart-card {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      box-shadow: 0 4px 14px rgba(18, 24, 34, 0.04);
+    }
+    .chart-title {
+      font-family: var(--font-bold);
+      font-size: 13.5px;
+      color: var(--dark);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .chart-unit { font-size: 11px; font-family: var(--font-reg); color: var(--muted); }
+    .chart-box { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; }
+
+    .sub-panel {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 15px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sub-panel h5 {
+      font-family: var(--font-bold);
+      font-size: 13.5px;
+      color: var(--magenta-dark);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px dashed var(--border);
+      padding-bottom: 6px;
+    }
+    .sub-panel.navy h5 { color: var(--navy); }
+    .tag-mini { background: var(--magenta-light); color: var(--magenta-dark); font-size: 10.2px; font-family: var(--font-bold); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+    .tag-mini.navy { background: #EDF1F6; color: var(--navy); }
+
+    ul.pt-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    ul.pt-list li { font-size: 12px; line-height: 1.48; color: var(--text); padding-left: 13px; position: relative; word-break: keep-all; }
+    ul.pt-list li::before { content: "▪"; color: var(--magenta); position: absolute; left: 0; font-weight: 700; }
+    ul.pt-list.navy li::before { color: var(--navy); }
+    ul.pt-list li strong { color: var(--dark); font-family: var(--font-bold); }
+
+    .strat-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+    .strat-list li { font-size: 11.2px; line-height: 1.42; color: var(--text); padding-left: 12px; position: relative; word-break: keep-all; }
+    .strat-list li::before { content: "▪"; color: var(--magenta); position: absolute; left: 0; font-weight: 700; }
+    .strat-list.navy li::before { color: var(--navy); }
+    .strat-list li strong { color: var(--dark); font-family: var(--font-bold); }
+    .strat-sub { display: block; color: var(--muted); font-size: 10.4px; margin-top: 1px; padding-left: 4px; }
+
+    .shift-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); align-items: center; gap: 10px; flex-shrink: 0; }
+    .shift-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 15px; }
+    .shift-box.tobe { background: var(--magenta-light); border: 1.2px solid var(--magenta); }
+    .shift-arrow { text-align: center; font-family: var(--font-bold); font-size: 13px; color: var(--magenta); white-space: nowrap; }
+
+    .org-top {
+      background: linear-gradient(90deg, var(--navy-dark), var(--dark));
+      color: #FFFFFF;
+      text-align: center;
+      padding: 12px 22px;
+      border-radius: 9px;
+      font-size: 14.5px;
+      font-family: var(--font-bold);
+      width: 62%;
+      margin: 0 auto;
+      flex-shrink: 0;
+    }
+    .org-badge { background: var(--magenta-light); border: 1px solid rgba(200, 0, 100, 0.55); color: var(--magenta-dark); text-align: center; font-size: 11.5px; font-family: var(--font-bold); padding: 6px 8px; border-radius: 6px; }
+    .org-badge.navy { background: #F1F4F8; border-color: #B9C4D3; color: var(--navy); }
+    .staff-bar { display: flex; border: 1.2px solid var(--gray-bar); border-radius: 9px; overflow: hidden; background: var(--bg-card); flex-shrink: 0; }
+    .staff-label { width: 170px; background: linear-gradient(135deg, #6E737B, var(--gray-bar)); color: #FFFFFF; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 12.5px; font-family: var(--font-bold); padding: 12px 10px; line-height: 1.4; flex-shrink: 0; }
+    .staff-items { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px 16px; font-size: 12px; line-height: 1.5; align-items: center; }
+
+    .fin-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; flex-shrink: 0; }
+
+    /* ==========================================================================
+       7. Responsive & Mobile Mode
+       ========================================================================== */
+    @media (max-width: 880px) {
+      .brand-pill .brand-text,
+      .ratio-badge,
+      .slide-select {
+        display: none;
+      }
+      .tb-btn span.btn-lbl {
+        display: none;
+      }
+      .tb-btn {
+        padding: 0 7px;
+        min-width: 31px;
+      }
+      .drawer {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        transform: translateX(-100%);
+        box-shadow: 10px 0 32px rgba(0, 0, 0, 0.55);
+      }
+      .drawer:not(.closed) {
+        width: var(--drawer-width);
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateX(0);
+      }
+    }
+
+    body.mobile-mode .brand-pill .brand-text,
+    body.mobile-mode .ratio-badge,
+    body.mobile-mode .slide-select {
+      display: none;
+    }
+    body.mobile-mode .tb-btn span.btn-lbl {
+      display: none;
+    }
+    body.mobile-mode .drawer {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      transform: translateX(-100%);
+      box-shadow: 10px 0 32px rgba(0, 0, 0, 0.55);
+    }
+    body.mobile-mode .drawer:not(.closed) {
+      width: var(--drawer-width);
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0);
+    }
+
+    body.mobile-mode .stage-wrap {
+      align-items: flex-start;
+      justify-content: flex-start;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 12px;
+      -webkit-overflow-scrolling: touch;
+    }
+    body.mobile-mode .deck-wrapper {
+      width: 100%;
+      max-width: 680px;
+      height: auto;
+      min-height: 100%;
+      margin: 0 auto;
+      transform: none !important;
+      border-radius: 10px;
+      overflow: visible;
+      box-shadow: none;
+      background: transparent;
+    }
+    body.mobile-mode .slide {
+      position: relative;
+      inset: auto;
+      width: 100%;
+      height: auto;
+      display: none;
+      opacity: 1;
+      overflow: visible;
+      border-radius: 10px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+    }
+    body.mobile-mode .slide.active { display: flex; }
+    body.mobile-mode .top-bar { height: 8px; border-radius: 10px 10px 0 0; overflow: hidden; }
+    body.mobile-mode .cover-slide { flex-direction: column; overflow: hidden; }
+    body.mobile-mode .cover-left-strip { display: none; }
+    body.mobile-mode .cover-body { padding: 24px 18px; gap: 20px; }
+    body.mobile-mode .cover-title { font-size: 26px; }
+    body.mobile-mode .cover-tags { grid-template-columns: 1fr; margin-top: 18px; }
+    body.mobile-mode .cover-meta { flex-direction: column; align-items: flex-start; gap: 4px; }
+    body.mobile-mode .slide-header { padding: 13px 15px 10px 15px; flex-direction: column; gap: 6px; }
+    body.mobile-mode .slide-title { font-size: 17.5px; }
+    body.mobile-mode .slide-body { padding: 12px 14px 14px 14px; gap: 10px; overflow: visible; }
+    body.mobile-mode .slide-footer { height: auto; padding: 10px 14px; flex-direction: column; align-items: flex-start; gap: 4px; border-radius: 0 0 10px 10px; }
+    body.mobile-mode table.pt-table,
+    body.mobile-mode table.pt-table tbody { display: flex; flex-direction: column; gap: 8px; }
+    body.mobile-mode table.pt-table thead { display: none; }
+    body.mobile-mode table.pt-table tr { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--white) !important; }
+    body.mobile-mode table.pt-table td { display: block; width: 100% !important; border: none; border-bottom: 1px solid #EDF0F4; text-align: left !important; }
+    body.mobile-mode .grid-2,
+    body.mobile-mode .grid-3,
+    body.mobile-mode .grid-4,
+    body.mobile-mode .strat-grid-2x2,
+    body.mobile-mode .fin-grid,
+    body.mobile-mode .kpi-row,
+    body.mobile-mode .shift-row { grid-template-columns: 1fr; grid-template-rows: auto; }
+    body.mobile-mode .shift-arrow { transform: rotate(90deg); }
+    body.mobile-mode .org-top { width: 100%; }
+    body.mobile-mode .staff-bar { flex-direction: column; }
+    body.mobile-mode .staff-label { width: 100%; }
+    body.mobile-mode .staff-items { grid-template-columns: 1fr; }
+    body.mobile-mode .chart-box { min-height: 220px; }
+
+    /* ==========================================================================
+       8. Edit Mode, Toast & Confirm Modal
+       ========================================================================== */
+    body.edit-mode [data-editable="true"] {
+      outline: 1.5px dashed rgba(20, 184, 166, 0.7);
+      outline-offset: 2px;
+      border-radius: 3px;
+      cursor: text;
+    }
+    body.edit-mode [data-editable="true"]:focus {
+      outline: 2px solid #0D9488;
+      background: rgba(240, 253, 250, 0.92);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: rgba(16, 19, 25, 0.95);
+      color: #FFFFFF;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 9px 18px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-family: var(--font-semi);
+      opacity: 0;
+      visibility: hidden;
+      transition: all 0.22s ease;
+      z-index: 3000;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .toast.show { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(12, 15, 20, 0.65);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 3500;
+      padding: 16px;
+    }
+    .modal-overlay.open { display: flex; }
+    .modal-box {
+      background: #FFFFFF;
+      border-radius: 12px;
+      width: 100%;
+      max-width: 380px;
+      padding: 22px 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+    .modal-title { font-family: var(--font-bold); font-size: 16px; color: var(--dark); margin-bottom: 8px; }
+    .modal-desc { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .modal-btn { padding: 8px 16px; border-radius: 7px; font-family: var(--font-semi); font-size: 12.5px; cursor: pointer; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); }
+    .modal-btn.confirm { background: var(--magenta); border-color: var(--magenta); color: #FFFFFF; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 상단 툴바 -->
+    <header class="toolbar">
+      <div class="tb-group">
+        <button type="button" class="hamburger-btn" id="btnToggleDrawer" title="전체 슬라이드 메뉴 열기/닫기">☰</button>
+        <div class="brand-pill"><span class="brand-dot"></span><span class="brand-text">링크맥스㈜ ’27년 전략 PT</span></div>
+        <span class="ratio-badge">4:3 PT</span>
+        <div class="slide-select-wrap">
+          <select class="slide-select" id="slideSelect" aria-label="슬라이드 선택"></select>
+          <span class="slide-counter" id="slideCounter">8 / 8</span>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <button type="button" class="tb-btn icon-only" id="btnPrev" title="이전 슬라이드 (←)">◀</button>
+        <button type="button" class="tb-btn icon-only" id="btnNext" title="다음 슬라이드 (→)" disabled="">▶</button>
+        <button type="button" class="tb-btn" id="btnMobileView" title="모바일 보기 전환">📱 <span class="btn-lbl">모바일</span></button>
+        <button type="button" class="tb-btn" id="btnReplayAnim" title="현재 슬라이드 애니메이션 및 그래프 다시 재생">↻ <span class="btn-lbl">애니메이션</span></button>
+        <button type="button" class="tb-btn" id="btnEdit" title="슬라이드 글자 직접 수정">✏️ <span class="btn-lbl">글자 수정</span></button>
+        <button type="button" class="tb-btn" id="btnReset" title="수정한 글자 원본 복원">↺ <span class="btn-lbl">원본 복원</span></button>
+        <button type="button" class="tb-btn magenta" id="btnSaveHtml" title="HTML 파일로 저장">⬇ <span class="btn-lbl">HTML 저장</span></button>
+        <button type="button" class="tb-btn" id="btnFullscreen" title="전체화면 발표 모드 (F)">⛶ <span class="btn-lbl">발표 모드 (F)</span></button>
+      </div>
+    </header>
+
+    <!-- 진행률 바 -->
+    <div class="progress-track"><div class="progress-fill" id="progressFill" style="width: 100%;"></div></div>
+
+    <!-- 워크스페이스: 좌측 사이드 드로어 + 우측 4:3 스테이지 -->
+    <div class="workspace">
+      <div class="drawer-backdrop" id="drawerBackdrop"></div>
+      <aside class="drawer closed" id="slideDrawer" aria-label="전체 슬라이드 메뉴">
+        <div class="drawer-header">
+          <span class="drawer-header-title">전체 슬라이드 (8)</span>
+          <span class="drawer-header-hint">클릭 이동</span>
+        </div>
+        <div class="drawer-list" id="drawerList"></div>
+      </aside>
+
+      <main class="stage-wrap" id="stageWrap">
+        <div class="deck-wrapper" id="deck" style="transform: scale(0.897461);">
+
+          <!-- 1p: 표지 -->
+          <section class="slide cover-slide active" data-slide="1" data-title="표지 — ’27년 LGU+ 사업투자 방향성">
+            <div class="cover-left-strip"></div>
+            <div class="cover-main">
+              <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+              <div class="cover-fx" aria-hidden="true">
+                <svg class="fx-grid" viewBox="0 0 380 380" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <circle cx="190" cy="190" r="172" stroke="#C80064" stroke-width="2" stroke-dasharray="10 12"></circle>
+                  <circle cx="190" cy="190" r="126" stroke="#2B3A4A" stroke-width="1.6" stroke-dasharray="6 9"></circle>
+                  <circle cx="190" cy="190" r="78" stroke="#C80064" stroke-width="2"></circle>
+                  <circle cx="190" cy="18" r="5" fill="#C80064"></circle>
+                  <circle cx="316" cy="190" r="4" fill="#2B3A4A"></circle>
+                  <circle cx="190" cy="362" r="4" fill="#C80064"></circle>
+                </svg>
+              </div>
+              <div class="cover-body">
+                <div>
+                  <div class="cover-org1 anim-up d1" data-editable="true">LG유플러스 / 중부인프라담당 / 성남인프라팀</div>
+                  <div class="cover-org2 anim-up d1" data-editable="true">1군 유선협력사 링크맥스㈜ (이천/여주 지역)</div>
+                  <div class="cover-divider anim-pop d2"></div>
+                  <h1 class="cover-title anim-up d2" data-editable="true">’27년 LG유플러스 사업투자 방향성<br>및 협력사 대응 전략</h1>
+                  <p class="cover-sub anim-up d3" data-editable="true">AI 수익화(Monetization) 전환 · 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span> · 자율운영 네트워크 · <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 보안</p>
+                  <div class="cover-tags">
+                    <div class="cover-tag anim-pop d3" data-editable="true">① 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span> (200MW급)</div>
+                    <div class="cover-tag anim-pop d4" data-editable="true">② B2B AI 플랫폼·토큰 최적화</div>
+                    <div class="cover-tag anim-pop d4" data-editable="true">③ 자율운영 NW·<span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span></div>
+                    <div class="cover-tag anim-pop d5" data-editable="true">④ <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 보안 완성</div>
+                  </div>
+                </div>
+                <div class="cover-meta anim-up d5">
+                  <span data-editable="true">업무회의 보고자료 &nbsp;|&nbsp; ’27년 사업전략 및 현장 대응 방향</span>
+                  <span style="color: var(--gray-bar);" data-editable="true">’26년 12월 30일</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2p: 핵심 기조 -->
+          <section class="slide" data-slide="2" data-title="’27년 사업투자 핵심 기조">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">’27년 LG유플러스 사업투자 핵심 기조</div>
+                  <div class="slide-subtitle" data-editable="true">AI 전략 수립 단계를 넘어 실질적 수익화(Monetization)와 투자 회수를 검증하는 해</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="callout-banner anim-up d1">
+                <div class="callout-label" data-editable="true">핵심 투트랙(Two-Track) 전략 방향</div>
+                <div class="callout-text" data-editable="true">통신 본업(NW)의 AI 기반 비용 효율화로 창출한 현금흐름을 수도권 최대 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span> · B2B AI 플랫폼 · 정보보안 · 자율운영 망에 집중 배분</div>
+              </div>
+              <table class="pt-table anim-up d2">
+                <thead>
+                  <tr>
+                    <th>투자 영역</th>
+                    <th>’27년 핵심 방향성</th>
+                    <th>주요 추진 과제 및 핵심 지표</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="col-cat" data-editable="true">AI 인프라<br>(<span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>)</td>
+                    <td class="col-dir" data-editable="true">선제적 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span> 확대 및<br><span class="term-tip" data-term="DBO" tabindex="0">DBO</span> 병행 추진</td>
+                    <td data-editable="true">• 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>(200MW급) 1동 ’27년 6월 준공·상업 가동<br>• 2~4동 구축 본격화(약 1조 3,489억 원 투입) 및 외부 파트너 <span class="term-tip" data-term="DBO" tabindex="0">DBO</span> 2~3건 추진</td>
+                  </tr>
+                  <tr>
+                    <td class="col-cat" data-editable="true">AI 플랫폼·<br>서비스</td>
+                    <td class="col-dir" data-editable="true">비용 혁신 기반<br>B2B·B2C 수익화 본격화</td>
+                    <td data-editable="true">• <span class="term-tip" data-term="AICC" tabindex="0">AICC</span>·<span class="term-tip" data-term="소버린 AI" tabindex="0">소버린 AI</span> 확대, AI 에이전트 비용 90% 절감 ‘토큰 최적화’ B2B 사업 개시<br>• 컨슈머(B2C) 익시오(ixi-O) 등 AI SW 고도화로 가입자 락인 및 <span class="term-tip" data-term="ARPU 방어" tabindex="0">ARPU 방어</span></td>
+                  </tr>
+                  <tr>
+                    <td class="col-cat" data-editable="true">통신 본업<br>(NW)</td>
+                    <td class="col-dir" data-editable="true">AI 기반 운영 효율화 및<br>차세대 망 고도화</td>
+                    <td data-editable="true">• NW부문 AI 기반 자율운영 네트워크(Autonomous Network) 전환 가속(<span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span> 절감)<br>• 5G 단독모드(SA) 상용화 추진 및 ’27년 5G 주파수 추가 할당 대응</td>
+                  </tr>
+                  <tr>
+                    <td class="col-cat" data-editable="true">정보보안·<br>글로벌 제휴</td>
+                    <td class="col-dir" data-editable="true">보안 아키텍처 완성 및<br><span class="term-tip" data-term="AX" tabindex="0">AX</span> 생태계 확장</td>
+                    <td data-editable="true">• 5년간 7,000억 원(연 1,200~1,500억 원+) 투자로 ’27년 <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 체계 완성<br>• 정보보안<span class="term-tip" data-term="AX" tabindex="0">AX</span>담당 · <span class="term-tip" data-term="AX" tabindex="0">AX</span>제휴혁신담당 신설로 글로벌 빅테크·스타트업 협력 가속</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (5)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>2p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">CAPEX</span><span class="gloss-desc"><strong>설비투자</strong> — AIDC·통신망·장비 구축 등 미래 성장을 위해 투입하는 자본적 지출</span></li>
+                      <li class="gloss-item"><span class="gloss-term">AIDC</span><span class="gloss-desc"><strong>AI 데이터센터</strong> — 고성능 GPU와 대용량 전력·냉각 설비를 갖춘 AI 학습·추론 전용 시설</span></li>
+                      <li class="gloss-item"><span class="gloss-term">AICC</span><span class="gloss-desc"><strong>AI 고객센터</strong> — 음성인식·생성형 AI로 상담 자동화 및 상담사 지원을 구현한 콜센터</span></li>
+                      <li class="gloss-item"><span class="gloss-term">OPEX</span><span class="gloss-desc"><strong>운영비용</strong> — 망 유지보수·전력·인건비·마케팅 등 매년 반복 지출되는 경상 운영비</span></li>
+                      <li class="gloss-item"><span class="gloss-term">AX</span><span class="gloss-desc"><strong>AI 전환</strong> — 업무·네트워크·서비스 전반에 AI를 내재화해 생산성과 수익 구조를 혁신하는 전환</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>2p 근거 기사 및 공식 보도자료</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://news.lguplus.com/23428" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> LG유플러스, 2027년 조직개편 단행 (공식 뉴스룸)</a></li>
+                      <li><a class="ref-link" href="https://www.etnews.com/20260729000404" target="_blank" rel="noopener noreferrer"><span class="ref-tag">공시</span> 파주 AIDC 2단계 1조 3,489억 추가 투자 (전자신문)</a></li>
+                      <li><a class="ref-link" href="https://www.lguplus.com/about/ko/corporation/promotion/press-kit/detail?pageNo=1&amp;srchCond=titCon&amp;atclNo=2000001259" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> 보안퍼스트 전략·2027년 제로트러스트 완성 (LGU+)</a></li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">2 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 3p: ① AI 인프라(AIDC) -->
+          <section class="slide" data-slide="3" data-title="① AI 인프라(AIDC) 파주 투자">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">① AI 인프라(<span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>): 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span> 선제적·대규모 투자</div>
+                  <div class="slide-subtitle" data-editable="true">’27년 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span> 증가를 견인하는 핵심 성장축 — 자체 구축과 <span class="term-tip" data-term="DBO" tabindex="0">DBO</span> 자산 경량화 병행</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="kpi-row anim-pop d1">
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true" data-count="200" data-suffix=" MW">200 MW</div>
+                  <div class="kpi-lbl" data-editable="true">수도권 최대급 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span></div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true" data-count="13489" data-prefix="" data-suffix="억" data-format="jo">1조 3,489억</div>
+                  <div class="kpi-lbl" data-editable="true">2동 건설 등 핵심 추가 투자</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true" data-count="6" data-prefix="’27년 " data-suffix="월">’27년 6월</div>
+                  <div class="kpi-lbl" data-editable="true">1동 준공 및 상업 가동</div>
+                </div>
+              </div>
+              <div class="grid-2" style="gap: 16px;">
+                <div class="left-stack">
+                  <div class="left-accent-card anim-up d2">
+                    <h4 data-editable="true">01. 단계별 준공 및 조기 증설</h4>
+                    <p data-editable="true">파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>(200MW급) 1동은 ’27년 6월 준공 후 상업 운영을 개시하며, 2·3동에 이어 4동까지 고객 수요가 확정됨에 따라 ’27~’28년 순차 개소를 목표로 설계·구축 일정을 앞당기고 있음.</p>
+                  </div>
+                  <div class="left-accent-card anim-up d3">
+                    <h4 data-editable="true">02. 자산 경량화(<span class="term-tip" data-term="DBO" tabindex="0">DBO</span>) 병행 전략</h4>
+                    <p data-editable="true">자체 설비투자(1동 6,156억·2동 1조 3,489억·3동 7,890억 등)와 별개로 외부 자산운용사와 협력하는 <span class="term-tip" data-term="DBO" tabindex="0">DBO</span>(설계·구축·운영) 프로젝트 2~3건을 병행해 자본 부담을 분산하고 AI 추론 수요에 대응.</p>
+                  </div>
+                  <div class="left-accent-card anim-up d4">
+                    <h4 data-editable="true">03. 유·무선 기업인프라 패키지 시너지</h4>
+                    <p data-editable="true">기업인프라 매출 고성장을 발판으로 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>와 기존 유·무선 기업 전용회선·인프라를 결합한 통합 패키지 수주를 확대.</p>
+                  </div>
+                </div>
+                <div class="chart-card anim-pop d3">
+                  <div class="chart-title">
+                    <span data-editable="true">주요 공개 중장기 핵심 투자 규모 비교</span>
+                    <span class="chart-unit">(단위: 억 원)</span>
+                  </div>
+                  <div class="chart-box">
+                    <canvas id="chartInvest" width="388" height="332" style="width: 432px; height: 370px; display: block; box-sizing: border-box;"></canvas>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (1)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>3p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">DBO</span><span class="gloss-desc"><strong>설계·구축·운영</strong>(Design·Build·Operate) — 외부 파트너가 자산을 소유하고 사업자는 설계·구축·운영만 맡아 자본 부담을 분산하는 모델</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>3p 파주 AIDC·DBO 근거 공시 및 기사</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://www.etnews.com/20260729000404" target="_blank" rel="noopener noreferrer"><span class="ref-tag">공시</span> LGU+, 파주 AIDC 2단계 1조 3,489억 투자 공시 (전자신문)</a></li>
+                      <li><a class="ref-link" href="https://m.joseilbo.com/news/view.htm?newsid=580044" target="_blank" rel="noopener noreferrer"><span class="ref-tag">공시</span> 파주 AI 데이터센터 단계별 추가 투자 [공시pick] (조세일보)</a></li>
+                      <li><a class="ref-link" href="https://dealsite.co.kr/articles/171996" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> LGU+, 직접 투자·DBO 병행…파주 200MW 구축 (딜사이트)</a></li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">3 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4p: ② AI 플랫폼 & ④ 정보보안·제휴 -->
+          <section class="slide" data-slide="4" data-title="② AI 플랫폼·④ 정보보안·제휴">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">② AI 플랫폼·서비스 사업화 &amp; ④ 정보보안·글로벌 제휴</div>
+                  <div class="slide-subtitle" data-editable="true">서비스 단의 실질적 수익원 다각화와 ’27년 <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 보안 체계 완성 동시 추진</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="grid-2">
+                <div class="card anim-up d1">
+                  <div class="card-head magenta" data-editable="true">② AI 플랫폼 및 소프트웨어 (B2B · B2C) 수익화</div>
+                  <div class="card-body">
+                    <div class="sub-panel">
+                      <h5><span data-editable="true">B2B: ‘토큰 최적화’ &amp; <span class="term-tip" data-term="AICC" tabindex="0">AICC</span> · <span class="term-tip" data-term="소버린 AI" tabindex="0">소버린 AI</span></span><span class="tag-mini">비용 90%↓</span></h5>
+                      <ul class="pt-list">
+                        <li data-editable="true"><strong>토큰 최적화 레시피:</strong> 익시오·<span class="term-tip" data-term="AICC" tabindex="0">AICC</span>·사내 <span class="term-tip" data-term="AX" tabindex="0">AX</span> 운영에서 검증한 모델 라우팅·경량화·반도체 혼합 운용(Chip-Mix) 기반</li>
+                        <li data-editable="true"><strong>압도적 비용 혁신:</strong> 코딩 AI 등 에이전트 업무 완결 총비용 약 90% 절감 효율성을 앞세워 ’27년 B2B 본격 진출</li>
+                        <li data-editable="true"><strong>핵심 수주 영역:</strong> 토큰 서비스, <span class="term-tip" data-term="AICC" tabindex="0">AICC</span>(AI 컨택센터), 공공·금융 중심 <span class="term-tip" data-term="소버린 AI" tabindex="0">소버린 AI</span> 수주 확대</li>
+                      </ul>
+                    </div>
+                    <div class="sub-panel">
+                      <h5><span style="color:var(--dark);" data-editable="true">B2C: 디지털 채널 &amp; AI 에이전트(익시오)</span><span class="tag-mini navy"><span class="term-tip" data-term="ARPU 방어" tabindex="0">ARPU 방어</span></span></h5>
+                      <ul class="pt-list">
+                        <li data-editable="true"><strong>AI SW 출시 가속:</strong> 익시오(ixi-O) 등 AI 에이전트 및 디지털 중심 소프트웨어 서비스 고도화</li>
+                        <li data-editable="true"><strong>가입자 가치 제고:</strong> 차별화된 AI 고객 경험을 통한 가입자 <span class="term-tip" data-term="락인(Lock-in)" tabindex="0">락인(Lock-in)</span> 강화 및 <span class="term-tip" data-term="ARPU 방어" tabindex="0">ARPU 방어</span></li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+                <div class="card anim-up d2">
+                  <div class="card-head" data-editable="true">④ 정보보안(<span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span>) 및 글로벌 <span class="term-tip" data-term="AX" tabindex="0">AX</span> 제휴</div>
+                  <div class="card-body">
+                    <div class="sub-panel navy">
+                      <h5><span data-editable="true">’27년 <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span>(Zero Trust) 체계 완성</span><span class="tag-mini navy">5년 7,000억</span></h5>
+                      <ul class="pt-list navy">
+                        <li data-editable="true"><strong>대규모 보안 투자:</strong> 5년간 총 7,000억 원(매년 1,200억~1,500억 원+) 투입하는 중장기 로드맵 이행</li>
+                        <li data-editable="true"><strong>아키텍처 완성:</strong> ’27년 전사 <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 보안 체계 완성 및 AI 기반 실시간 보안 관제 고도화</li>
+                        <li data-editable="true"><strong>전담 조직 가동:</strong> ‘정보보안<span class="term-tip" data-term="AX" tabindex="0">AX</span>담당’ 신설을 통해 AI 전환 과정의 보안 리스크 선제 통제</li>
+                      </ul>
+                    </div>
+                    <div class="sub-panel navy">
+                      <h5><span style="color:var(--dark);" data-editable="true">글로벌 <span class="term-tip" data-term="AX" tabindex="0">AX</span> 생태계 확장 (<span class="term-tip" data-term="AX" tabindex="0">AX</span>제휴혁신담당)</span><span class="tag-mini">글로벌 협력</span></h5>
+                      <ul class="pt-list navy">
+                        <li data-editable="true"><strong>외부 협력 가속:</strong> 글로벌 빅테크 및 유망 AI 스타트업과의 기술·사업 제휴 전담 조직 운영</li>
+                        <li data-editable="true"><strong>상용화 속도 제고:</strong> 자체 R&amp;D 한계 보완 및 검증된 AI 기술의 신속한 서비스·인프라 접목</li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="bottom-insight-bar anim-up d3">
+                <span class="insight-pill">핵심 포인트</span>
+                <span data-editable="true">인프라(<span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>) 투자와 동시에 ‘토큰 최적화’ B2B 수익화와 ‘<span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span>’ 보안 완성을 병행해 AI 신뢰성과 마진을 동시 확보</span>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>4p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">소버린 AI</span><span class="gloss-desc"><strong>자주적 AI</strong> — 외부 빅테크 종속을 줄이고 자체 데이터·인프라 기반으로 통제·운영하는 AI 체계</span></li>
+                      <li class="gloss-item"><span class="gloss-term">락인(Lock-in)</span><span class="gloss-desc"><strong>고객 고착화</strong> — 차별화된 AI·서비스 경험으로 고객 이탈을 막고 지속 이용하게 묶어두는 효과</span></li>
+                      <li class="gloss-item"><span class="gloss-term">ARPU 방어</span><span class="gloss-desc"><strong>가입자당 평균 매출 유지</strong> — 요금 경쟁 속에서도 AI 부가서비스로 1인당 매출 하락을 방어하는 전략</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>4p 토큰 최적화·정보보안 근거 자료</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://www.lguplus.com/biz/insight/trend/1037" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> AI 에이전트 비용 90% 절감 ‘토큰 최적화’ 사업화 (LGU+)</a></li>
+                      <li><a class="ref-link" href="https://www.lg.co.kr/media/release/30784" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> LG유플러스 토큰 최적화 레시피 공식 보도자료 (LG)</a></li>
+                      <li><a class="ref-link" href="https://zdnet.co.kr/view/?no=20250729092654" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> LGU+, 2027년 제로트러스트 구축…5년간 7천억 투자 (ZDNet)</a></li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">4 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 5p: ③ 통신 본업(NW) -->
+          <section class="slide" data-slide="5" data-title="③ 통신 본업(NW) 자율운영·5G SA">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">③ 통신 본업(NW): 자율운영 네트워크 전환 및 5G 고도화</div>
+                  <div class="slide-subtitle" data-editable="true">무선 양적 확장 기조에서 벗어나 ‘AI 기반 운용 효율화(<span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span> 절감)’와 ‘핵심 품질 고도화’로 이동</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="shift-row anim-up d1">
+                <div class="shift-box">
+                  <div style="font-size:11.5px; font-family:var(--font-bold); color:var(--gray-bar); margin-bottom:4px;">AS-IS (기존 통신 투자 패러다임)</div>
+                  <div style="font-size:12.8px; color:var(--muted);" data-editable="true">무선 커버리지 양적 확장 · 보조금 경쟁 중심 · 인력 기반 사후 장애 대응</div>
+                </div>
+                <div class="shift-arrow">▶ 전환 ▶</div>
+                <div class="shift-box tobe">
+                  <div style="font-size:11.5px; font-family:var(--font-bold); color:var(--magenta); margin-bottom:4px;">TO-BE (’27년 NW 투자 방향)</div>
+                  <div style="font-size:12.8px; font-family:var(--font-bold); color:var(--dark);" data-editable="true">AI 자율운영 네트워크(<span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span> 절감) · <span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> 전환 · 선별적 고품질 투자</div>
+                </div>
+              </div>
+              <div class="grid-3">
+                <div class="card-white anim-up d2">
+                  <div class="card-head magenta" data-editable="true">01. 자율운영 네트워크 전환<br><span style="font-size:11px; font-weight:400;">Autonomous Network</span></div>
+                  <div class="card-body">
+                    <ul class="pt-list">
+                      <li data-editable="true"><strong>운영 패러다임 혁신:</strong> NW부문 중심으로 장애 예측·자동 복구·트래픽 최적화 등 AI 자율운영 체제 가속</li>
+                      <li data-editable="true"><strong>구조적 비용 절감:</strong> 망 운용 인력·유지보수 효율화를 통한 <span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span> 절감 및 AI 투자 재원 확보</li>
+                      <li data-editable="true"><strong>현장 데이터 정합성:</strong> 자율운영 정확도 확보를 위한 선로·장비 DB 정합성 요구 수준 대폭 상승</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">기대 효과: 장애 선제 예방 · <span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span> 구조적 절감</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d3">
+                  <div class="card-head" data-editable="true">02. 5G 단독모드(SA) 상용화<br><span style="font-size:11px; font-weight:400;">5G Standalone</span></div>
+                  <div class="card-body">
+                    <ul class="pt-list navy">
+                      <li data-editable="true"><strong>차세대 코어 전환:</strong> 기존 LTE 혼용(NSA)에서 벗어나 저지연·네트워크 슬라이싱 기반 <span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> 상용화 추진</li>
+                      <li data-editable="true"><strong>B2B 특화망 연계:</strong> 기업 전용망·스마트팩토리·AI 서비스와 연계 가능한 고품질 망 인프라 구축</li>
+                      <li data-editable="true"><strong>효율적 투자 집행:</strong> 대규모 신규 토목 대신 코어 전환과 B2B 밀집 권역 중심 선별 투자</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">기대 효과: 초저지연 B2B 특화 서비스 기반 확보</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d4">
+                  <div class="card-head" data-editable="true">03. 주파수 할당 및 AI 기지국<br><span style="font-size:11px; font-weight:400;">Spectrum &amp; AI-RAN</span></div>
+                  <div class="card-body">
+                    <ul class="pt-list navy">
+                      <li data-editable="true"><strong>5G 주파수 추가 할당:</strong> 향후 예정된 5G 주파수 추가 할당 일정에 맞춰 단계적 망 투자 계획 수립</li>
+                      <li data-editable="true"><strong>AI 기지국 신기술:</strong> 정부의 망 투자 촉진 정책에 부응한 AI 기지국·전력 효율화 장비 선별 도입</li>
+                      <li data-editable="true"><strong><span class="term-tip" data-term="ROI" tabindex="0">ROI</span> 중심 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span>:</strong> 전통 무선 기지국 단순 증설을 지양하고 투자수익률 기반 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span> 통제</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">기대 효과: 선별적 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span> 통제 · 전력 효율 개선</div>
+                  </div>
+                </div>
+              </div>
+              <div class="bottom-insight-bar anim-up d5">
+                <span class="insight-pill">NW 핵심 방향</span>
+                <span data-editable="true">전통 무선 망의 양적 증설보다 AI 자율운영·<span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> 전환·DB 정합성 강화를 통해 비용 효율과 B2B 품질을 동시에 추구</span>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>5p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">OPEX</span><span class="gloss-desc"><strong>운영비용</strong> — 망 유지보수·전력·인건비 등 매년 반복 발생하는 비용(자율운영 전환의 절감 대상)</span></li>
+                      <li class="gloss-item"><span class="gloss-term">ROI</span><span class="gloss-desc"><strong>투자수익률</strong>(Return on Investment) — 투입 투자금 대비 이익 비율로, 선별적 망 투자의 판단 기준</span></li>
+                      <li class="gloss-item"><span class="gloss-term">CAPEX</span><span class="gloss-desc"><strong>설비투자</strong> — 기지국·코어망·전송장비 등 통신 인프라 구축·고도화에 투입되는 장기 자본적 지출</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>5p 자율운영 NW·5G SA 근거 자료</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://app.lguplus.com/about/ko/corporation/promotion/press-kit/detail?pageNo=1&amp;srchCond=titCon&amp;atclNo=2000001740" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> LG유플러스, 5G 단독모드(SA) 전국망 상용화 (LGU+)</a></li>
+                      <li><a class="ref-link" href="http://www.paxetv.com/news/articleView.html?idxno=290629" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> [새해 달라지는 것들] 5G 단독모드 시대·품질평가 개편 (팍스경제)</a></li>
+                      <li><a class="ref-link" href="https://dealsite.co.kr/articles/173254" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> NW부문 자율운영 네트워크 전환 가속 (딜사이트)</a></li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">5 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 6p: 조직개편 실행 체계 -->
+          <section class="slide" data-slide="6" data-title="’27년 조직개편 실행 체계">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">’27년 조직개편으로 본 사업투자 실행 체계</div>
+                  <div class="slide-subtitle" data-editable="true">’26년 11월 조직개편을 통해 B2B AI 수주·디지털 SW·자율운영 NW·보안의 책임경영 확립</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="org-top anim-pop d1" data-editable="true">LG유플러스 ’27년 사업투자 실행 조직 체계 (’26.11 개편)</div>
+              <div class="grid-4">
+                <div class="card-white anim-up d1">
+                  <div class="card-head magenta" style="text-align:center;" data-editable="true">엔터프라이즈(B2B)<br><span style="font-size:11.5px; font-weight:400;">김홍근 부사장</span></div>
+                  <div class="card-body">
+                    <div class="org-badge">AI인프라사업부</div>
+                    <div class="org-badge">AI플랫폼사업부</div>
+                    <ul class="pt-list" style="margin-top:4px;">
+                      <li data-editable="true">기존 B2B 조직을 인프라·플랫폼으로 전문화 양분</li>
+                      <li data-editable="true">파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>·유무선 기업인프라 패키지 시너지 극대화</li>
+                      <li data-editable="true"><span class="term-tip" data-term="AICC" tabindex="0">AICC</span>·<span class="term-tip" data-term="소버린 AI" tabindex="0">소버린 AI</span>·토큰 최적화 B2B 수주 확대</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">핵심 미션: B2B AI 인프라·플랫폼 수익화</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d2">
+                  <div class="card-head" style="text-align:center;" data-editable="true">컨슈머(B2C)<br><span style="font-size:11.5px; font-weight:400;">권용현 부사장</span></div>
+                  <div class="card-body">
+                    <div class="org-badge navy">디지털사업부 (신설)</div>
+                    <div class="org-badge navy">AI SW사업부 (개편)</div>
+                    <ul class="pt-list navy" style="margin-top:4px;">
+                      <li data-editable="true">디지털 채널 중심 고객 접점 및 유통 효율 강화</li>
+                      <li data-editable="true">기존 AI사업그룹을 AI SW사업부로 전문 개편</li>
+                      <li data-editable="true">익시오(ixi-O) 등 AI SW 출시 속도·락인 제고</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">핵심 미션: 디지털·AI SW 기반 <span class="term-tip" data-term="ARPU 방어" tabindex="0">ARPU 방어</span></div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d3">
+                  <div class="card-head" style="text-align:center;" data-editable="true">CTO 부문<br><span style="font-size:11.5px; font-weight:400;">정성권 전무</span></div>
+                  <div class="card-body">
+                    <div class="org-badge navy">서비스개발그룹 (통합)</div>
+                    <div class="org-badge navy">AI 기술·상용화 일원화</div>
+                    <ul class="pt-list navy" style="margin-top:4px;">
+                      <li data-editable="true">분산된 AI 연구·엔지니어링·상용화 기능 통합</li>
+                      <li data-editable="true">기술 연구에서 상품화까지의 리드타임 단축</li>
+                      <li data-editable="true">토큰 최적화·AI 에이전트 핵심 기술 내재화</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">핵심 미션: AI 기술의 신속한 사업 상용화</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d4">
+                  <div class="card-head magenta-dark" style="text-align:center;" data-editable="true">NW 부문<br><span style="font-size:11.5px; font-weight:400;">노성주 전무</span></div>
+                  <div class="card-body">
+                    <div class="org-badge">자율운영 NW 전환</div>
+                    <div class="org-badge"><span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> · 현장 품질</div>
+                    <ul class="pt-list" style="margin-top:4px;">
+                      <li data-editable="true">AI 기반 자율운영 네트워크 전환 전담 추진</li>
+                      <li data-editable="true"><span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> 상용화 및 주파수 추가 할당 선제 대응</li>
+                      <li data-editable="true">망 운용 효율화 및 현장 안전·품질 관리 강화</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">핵심 미션: 자율운영 정착 및 현장 무결점</div>
+                  </div>
+                </div>
+              </div>
+              <div class="staff-bar anim-up d5">
+                <div class="staff-label" data-editable="true">전사 스태프 신설<br>(<span class="term-tip" data-term="AX" tabindex="0">AX</span> · 보안 강화)</div>
+                <div class="staff-items">
+                  <div data-editable="true"><strong>▪ <span class="term-tip" data-term="AX" tabindex="0">AX</span>제휴혁신담당 (신설)</strong><br>글로벌 빅테크·유망 AI 스타트업 기술 및 사업 제휴 전담으로 외부 생태계 확장</div>
+                  <div data-editable="true"><strong>▪ 정보보안<span class="term-tip" data-term="AX" tabindex="0">AX</span>담당 (신설)</strong><br>’27년 <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span> 보안 체계 완성 및 AI 전환 보안 거버넌스 총괄</div>
+                </div>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>6p 2027년 조직개편 근거 자료</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://news.lguplus.com/23428" target="_blank" rel="noopener noreferrer"><span class="ref-tag">보도</span> AI 사업 성과 창출 가속화 위한 2027년 조직개편 (LGU+)</a></li>
+                      <li><a class="ref-link" href="https://www.yna.co.kr/view/AKR20261120160100017" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> LG유플러스, 2027년 조직개편…AI 사업 중심으로 판 바꾼다 (연합)</a></li>
+                      <li><a class="ref-link" href="https://dealsite.co.kr/articles/173254" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> 부문장(김홍근·권용현·정성권·노성주) 및 신설조직 상세 (딜사이트)</a></li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">6 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 7p: 재무 기조 및 협력사 시사점 -->
+          <section class="slide" data-slide="7" data-title="재무 기조 및 협력사 시사점">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">재무 운용 기조 및 인프라·협력사 관점 시사점</div>
+                  <div class="slide-subtitle" data-editable="true">자체 재원 조달 원칙 속, 협력사 발주 구조 변화와 현장 관리 기준 고도화에 선제 대응</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="fin-grid anim-pop d1">
+                <div class="card" style="border-top:4px solid var(--magenta); padding:13px 15px;">
+                  <div style="font-size:13.5px; font-family:var(--font-bold); color:var(--dark); margin-bottom:5px;" data-editable="true">01. <span class="term-tip" data-term="EBITDA" tabindex="0">EBITDA</span> 내 자체 조달</div>
+                  <div style="font-size:12px; color:var(--text); line-height:1.5;" data-editable="true">’27년 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span> 투자로 <span class="term-tip" data-term="CAPEX" tabindex="0">CAPEX</span>가 증가해도 외부 차입 없이 자체 현금흐름 범위 내 조달 원칙</div>
+                </div>
+                <div class="card" style="border-top:4px solid var(--magenta); padding:13px 15px;">
+                  <div style="font-size:13.5px; font-family:var(--font-bold); color:var(--dark); margin-bottom:5px;" data-editable="true">02. 전통 영업비용 효율화</div>
+                  <div style="font-size:12px; color:var(--text); line-height:1.5;" data-editable="true">마케팅비·인건비·망 운용비(<span class="term-tip" data-term="OPEX" tabindex="0">OPEX</span>) 절감으로 확보한 재원을 핵심 AI 성장 사업에 집중</div>
+                </div>
+                <div class="card" style="border-top:4px solid var(--magenta); padding:13px 15px;">
+                  <div style="font-size:13.5px; font-family:var(--font-bold); color:var(--dark); margin-bottom:5px;" data-editable="true">03. 주주환원 기조 유지</div>
+                  <div style="font-size:12px; color:var(--text); line-height:1.5;" data-editable="true">대규모 AI 인프라 선제 투자와 병행해 배당·자사주 매입 등 주주환원 정책 안정 유지</div>
+                </div>
+              </div>
+              <div class="anim-up d2" style="font-family:var(--font-bold); font-size:14px; color:var(--dark); flex-shrink:0;" data-editable="true">통신·인프라 협력사 관점 2대 핵심 변화 흐름</div>
+              <div class="grid-2">
+                <div class="card-white anim-up d3" style="border-color:rgba(200,0,100,0.45);">
+                  <div class="card-head" style="background:var(--magenta-light); color:var(--magenta-dark);" data-editable="true">변화 ① 발주 물량·사업 비중의 구조적 이동</div>
+                  <div class="card-body">
+                    <ul class="pt-list">
+                      <li data-editable="true"><strong>전통 무선 구축 정체:</strong> 단순 무선 기지국 신규 구축 물량은 정체·축소 추세가 지속될 전망</li>
+                      <li data-editable="true"><strong>B2B·데이터센터 중심 이동:</strong> 파주 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>·데이터센터 설비, B2B 기업회선·전용 인프라, <span class="term-tip" data-term="5G SA" tabindex="0">5G SA</span> 전환 중심으로 발주 비중 이동</li>
+                      <li data-editable="true"><strong>유선 협력사 핵심 기회:</strong> 기업 청약·지장이설·관로·원인자 공사 등 B2B 연계 유선 인프라 대응 역량이 매출 방어 및 성장의 핵심</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">대응 방향: B2B 전용회선·지장이설·원인자 공사 중심 포트폴리오 다각화</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d4" style="border-color:#B9C4D3;">
+                  <div class="card-head" style="background:#EEF2F7; color:var(--navy);" data-editable="true">변화 ② 현장 품질 · DB · 안전/보안 기준 고도화</div>
+                  <div class="card-body">
+                    <ul class="pt-list navy">
+                      <li data-editable="true"><strong>자율운영 NW DB 엄격화:</strong> AI 망 자율운영을 위해 선로·장비 <span class="term-tip" data-term="NTOSS" tabindex="0">NTOSS</span> DB 정확도와 적기 입력 기준이 더욱 엄격해짐</li>
+                      <li data-editable="true"><strong>안전·보안 리스크 확대:</strong> <span class="term-tip" data-term="제로트러스트" tabindex="0">제로트러스트</span>·중대재해 예방 기조에 따라 작업등록·안전관리 위반(<span class="term-tip" data-term="NCR" tabindex="0">NCR</span>) 감점 리스크 확대</li>
+                      <li data-editable="true"><strong>원가·공정 효율화 필수:</strong> 고객사 비용 효율화 기조에 맞춰 협력사 자체 공정 단축 및 외주비·원가 관리 체계 정교화 필수</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">대응 방향: <span class="term-tip" data-term="NTOSS" tabindex="0">NTOSS</span> DB 정합성·무결점 안전관리·보안 컴플라이언스 선제 확보</div>
+                  </div>
+                </div>
+              </div>
+              <div class="bottom-insight-bar anim-up d5">
+                <span class="insight-pill">종합 시사점</span>
+                <span data-editable="true">’27년 LGU+ 투자는 <span class="term-tip" data-term="AIDC" tabindex="0">AIDC</span>·B2B 인프라 집중과 자율운영·보안 고도화로 압축 — 현장 품질·DB·안전 역량이 협력사 경쟁력의 핵심</span>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>7p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">EBITDA</span><span class="gloss-desc"><strong>상각전영업이익</strong> — 이자·세금·감가상각비 차감 전 영업이익으로, 기업의 실질 현금 창출력 및 자체 투자 여력 지표</span></li>
+                      <li class="gloss-item"><span class="gloss-term">5G SA</span><span class="gloss-desc"><strong>5G 단독모드</strong>(Standalone) — LTE 혼용 없이 5G 전용 코어망으로 구동해 초저지연·슬라이싱을 구현하는 규격</span></li>
+                      <li class="gloss-item"><span class="gloss-term">제로트러스트</span><span class="gloss-desc"><strong>Zero Trust 보안</strong> — 내·외부를 막론하고 매 접근마다 신원·권한을 검증하는 차세대 보안 아키텍처</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (4)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>7p 재무 기조 및 협력사 시사점 근거</span><span class="ref-pop-sub">클릭 시 새 창 이동</span></div>
+                    <ul class="ref-list">
+                      <li><a class="ref-link" href="https://www.newstomato.com/readnews.aspx?no=1309483" target="_blank" rel="noopener noreferrer"><span class="ref-tag">컨콜</span> LGU+, “AI 투자 확대에도 외부 차입 없다” (뉴스토마토)</a></li>
+                      <li><a class="ref-link" href="https://www.fetv.co.kr/news/articleView.html?idxno=307972" target="_blank" rel="noopener noreferrer"><span class="ref-tag">컨콜</span> 여명희 CFO “AIDC 투자, EBITDA 범위 내 집행” (FETV)</a></li>
+                      <li><a class="ref-link" href="https://dealsite.co.kr/articles/173254" target="_blank" rel="noopener noreferrer"><span class="ref-tag">기사</span> NW부문 자율운영 전환·정보보안AX담당 신설 (딜사이트)</a></li>
+                      <li><span class="ref-tag internal">내부</span> LGU+ ’26년 공사업체 평가지표 (선로DB 적기입력율·안전관리 NCR)</li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">7 / 8</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 8p: 링크맥스㈜ '27년 대응 전략 -->
+          <section class="slide" data-slide="8" data-title="링크맥스㈜ ’27년 대응 전략">
+            <div class="top-bar"><div class="bar-m"></div><div class="bar-g"></div></div>
+            <div class="slide-header">
+              <div class="header-title-wrap">
+                <div class="title-accent"></div>
+                <div>
+                  <div class="slide-title" data-editable="true">링크맥스㈜ ’27년 대응 전략 및 핵심 실행 과제</div>
+                  <div class="slide-subtitle" data-editable="true">LGU+ 투자 기조 변화에 맞춘 「매출 73억 복귀 · 원가 효율화 · AI 자동화 · 무결점 1등 협력사 유지」 실행 로드맵</div>
+                </div>
+              </div>
+              <div class="header-badge">링크맥스㈜ 업무회의 자료</div>
+            </div>
+            <div class="slide-body">
+              <div class="kpi-row anim-pop d1">
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true">73.0억 원</div>
+                  <div class="kpi-lbl" data-editable="true">’27년 매출 복귀 목표 (선로 53·관로 10·별도 10)</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true">9.45억 원</div>
+                  <div class="kpi-lbl" data-editable="true">’27년 채무상환 목표 (Victory 2029)</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val" data-editable="true">1등 유지 / <span class="term-tip" data-term="NCR" tabindex="0">NCR</span> 0</div>
+                  <div class="kpi-lbl" data-editable="true">중부인프라 최우수 협력사 · 무결점 안전·DB</div>
+                </div>
+              </div>
+              <div class="strat-grid-2x2">
+                <div class="card-white anim-up d2" style="border-color: rgba(200, 0, 100, 0.55);">
+                  <div class="card-head magenta" data-editable="true">① 매출 73억 복귀 &amp; 포트폴리오 다각화</div>
+                  <div class="card-body">
+                    <ul class="strat-list">
+                      <li data-editable="true"><strong>LG사업 확장:</strong> LGU+ 성남인프라팀 외 지역 확장 추진 (담당지역 내 원인자 공사 발굴)</li>
+                      <li data-editable="true"><strong>별도사업 (자가망광케이블):</strong> 이천시·국토청·기타 (이천시청 유지보수를 통한 추가 공사 수주 영업 추진)</li>
+                      <li data-editable="true"><strong>지장·운영 균형:</strong> 지장 ‘기본 PLAN’ 병행설계, 망보강·장비/환경공사 물량 방어</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">목표: 지장(35억) · 운영(18억) · 관로(10억) · 별도(10억)</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d3" style="border-color: #B9C4D3;">
+                  <div class="card-head" data-editable="true">② 원가 구조 개선 &amp; 현장 가동률 혁신</div>
+                  <div class="card-body">
+                    <ul class="strat-list navy">
+                      <li data-editable="true"><strong>외주비 집중 통제:</strong> 매출 대비 31% 개선
+                        <span class="strat-sub">직영접속팀인력 축소 및 직영외선 외주 전환 추진</span>
+                      </li>
+                      <li data-editable="true"><strong>기존 인력 CAPA 증대:</strong> 신규 고용 억제, 일일현장배치 현행화
+                        <span class="strat-sub">AI 업무 접목으로 현장 작업 효율성 분석을 통한 현장 작업 공량 증대</span>
+                      </li>
+                      <li data-editable="true"><strong>무중단 현장 운영:</strong> 주말 당직조·야간 절체 동시진행</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">목표: 인력 효율화·원가 절감으로 ’27년 채무상환 목표 완수</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d4" style="border-color: rgba(158, 0, 79, 0.5);">
+                  <div class="card-head magenta-dark" data-editable="true">③ 자율운영·보안 대응 (품질·DB·안전·AI 자동화)</div>
+                  <div class="card-body">
+                    <ul class="strat-list">
+                      <li data-editable="true"><strong>감점 리스크 원천 차단:</strong> 작업등록 누락·<span class="term-tip" data-term="TBM" tabindex="0">TBM</span>·작업계획서 미준수 시 감점 및 1등 지위 위협 → <strong>미등록작업근절·작업안전</strong></li>
+                      <li data-editable="true"><strong>무결점 안전·DB·보안:</strong> <strong><span class="term-tip" data-term="NCR" tabindex="0">NCR</span> 0건·안전BP 월 2건 / DB일치화·<span class="term-tip" data-term="NTOSS" tabindex="0">NTOSS</span> ID 관리·보안 강화</strong></li>
+                      <li data-editable="true"><strong>AI 업무 도입:</strong> 지장 계통도·정산서류 자동 생성 및 오류 검증</li>
+                    </ul>
+                    <div class="card-foot-tag" data-editable="true">핵심: AI 자동화 · 미등록작업근절 · DB일치화·보안 강화</div>
+                  </div>
+                </div>
+                <div class="card-white anim-up d5" style="border-color: #B9C4D3;">
+                  <div class="card-head" data-editable="true">④ 성과 중심 실행 체계 &amp; 부서 간 협업</div>
+                  <div class="card-body">
+                    <ul class="strat-list navy">
+                      <li data-editable="true"><strong>성과 연계 보상:</strong> 매출 확대·NW평가 1등 연계 성과급 체계 운영</li>
+                      <li data-editable="true"><strong>부서 간 병목 제거:</strong> 지장·운영·준공·안전 파트가 매출 목표 아래 현장 이슈 즉시 해결</li>
+                      <li data-editable="true"><strong>1분기 조기 안착:</strong> 동절기 물량 공백 최소화 및 연중 기복 없는 월간 매출 달성</li>
+                    </ul>
+                    <div class="card-foot-tag navy" data-editable="true">목표: 전사 성과 중심 문화 정착 및 1분기 목표 조기 달성</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>LG유플러스 / 중부인프라담당 / 성남인프라팀 &nbsp;|&nbsp; 1군 유선협력사 링크맥스㈜ (이천/여주 지역)</span>
+              <div class="footer-right">
+                <div class="ref-wrap gloss-wrap">
+                  <button type="button" class="ref-trigger">💡 용어 설명 (3)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>8p 핵심 용어 간략 설명</span><span class="ref-pop-sub">마우스 오버·클릭</span></div>
+                    <ul class="ref-list">
+                      <li class="gloss-item"><span class="gloss-term">NCR</span><span class="gloss-desc"><strong>부적합 보고서</strong>(Non-Conformance Report) — 안전·품질·작업등록 위반 시 발행되는 감점 지표</span></li>
+                      <li class="gloss-item"><span class="gloss-term">TBM</span><span class="gloss-desc"><strong>작업 전 안전점검회의</strong>(Tool Box Meeting) — 현장 투입 전 위험요인·보호구·절차를 공유하는 활동</span></li>
+                      <li class="gloss-item"><span class="gloss-term">NTOSS</span><span class="gloss-desc"><strong>통신망 운영지원시스템</strong> — 선로·장비 DB와 작업 이력을 관리하는 LGU+ 핵심 망 운영 시스템</span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ref-wrap">
+                  <button type="button" class="ref-trigger">🔗 근거·출처 (1)</button>
+                  <div class="ref-popover">
+                    <div class="ref-pop-title"><span>8p 링크맥스㈜ 실행 전략 근거</span><span class="ref-pop-sub">내부 회의자료</span></div>
+                    <ul class="ref-list">
+                      <li><span class="ref-tag internal">내부</span> 링크맥스㈜ ’27년 01월 2주차 주간 업무회의 발표자료 (매출 목표·평가 기준)</li>
+                    </ul>
+                  </div>
+                </div>
+                <span class="footer-page">8 / 8</span>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- 원본 복원 확인 모달 -->
+  <div class="modal-overlay" id="resetModal" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
+    <div class="modal-box">
+      <div class="modal-title" id="resetModalTitle">수정 내용 원본 복원</div>
+      <div class="modal-desc">현재까지 수정해 임시 저장된 텍스트를 모두 지우고 처음 원본 내용으로 되돌리시겠습니까?</div>
+      <div class="modal-actions">
+        <button type="button" class="modal-btn" id="btnCancelReset">취소</button>
+        <button type="button" class="modal-btn confirm" id="btnConfirmReset">원본 복원</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 전역 인라인 용어 툴팁 -->
+  <div class="term-tooltip" id="termTooltip" role="tooltip" aria-hidden="true">
+    <div class="term-tt-head">
+      <span class="term-tt-badge" id="termTtBadge"></span>
+      <span class="term-tt-label" id="termTtLabel"></span>
+    </div>
+    <div class="term-tt-desc" id="termTtDesc"></div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const STORAGE_KEY = 'linkmax_lgu_2027_pt_drawer_v2';
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const deck = document.getElementById('deck');
+      const stageWrap = document.getElementById('stageWrap');
+      const drawer = document.getElementById('slideDrawer');
+      const drawerBackdrop = document.getElementById('drawerBackdrop');
+      const drawerList = document.getElementById('drawerList');
+      const btnToggleDrawer = document.getElementById('btnToggleDrawer');
+      const slideSelect = document.getElementById('slideSelect');
+      const slideCounter = document.getElementById('slideCounter');
+      const progressFill = document.getElementById('progressFill');
+      const btnPrev = document.getElementById('btnPrev');
+      const btnNext = document.getElementById('btnNext');
+      const btnMobileView = document.getElementById('btnMobileView');
+      const btnReplayAnim = document.getElementById('btnReplayAnim');
+      const btnEdit = document.getElementById('btnEdit');
+      const btnReset = document.getElementById('btnReset');
+      const btnSaveHtml = document.getElementById('btnSaveHtml');
+      const btnFullscreen = document.getElementById('btnFullscreen');
+      const resetModal = document.getElementById('resetModal');
+      const toastEl = document.getElementById('toast');
+      const termTooltip = document.getElementById('termTooltip');
+      const termTtBadge = document.getElementById('termTtBadge');
+      const termTtLabel = document.getElementById('termTtLabel');
+      const termTtDesc = document.getElementById('termTtDesc');
+
+      let current = 0;
+      let editMode = false;
+      let mobileMode = false;
+      let investChart = null;
+      let toastTimer = null;
+      let animPulseTimer = null;
+      let activeTipEl = null;
+      let tipPinned = false;
+
+      /* 푸터 용어 설명 / 근거·출처 팝오버 클릭 토글 */
+      document.querySelectorAll('.ref-trigger').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          hideTermTooltip();
+          const wrap = btn.closest('.ref-wrap');
+          document.querySelectorAll('.ref-wrap.open').forEach((w) => {
+            if (w !== wrap) w.classList.remove('open');
+          });
+          wrap.classList.toggle('open');
+        });
+      });
+      document.addEventListener('click', () => {
+        document.querySelectorAll('.ref-wrap.open').forEach((w) => w.classList.remove('open'));
+        hideTermTooltip();
+      });
+
+      /* 인라인 용어 호버 툴팁 */
+      const TERM_DEFS = {
+        'CAPEX': { label: '설비투자', desc: 'AIDC·통신망·장비 구축 등 미래 성장을 위해 투입하는 자본적 지출' },
+        'AIDC': { label: 'AI 데이터센터', desc: '고성능 GPU와 대용량 전력·냉각 설비를 갖춘 AI 학습·추론 전용 시설' },
+        'AICC': { label: 'AI 고객센터', desc: '음성인식·생성형 AI로 상담 자동화 및 상담사 지원을 구현한 콜센터' },
+        'OPEX': { label: '운영비용', desc: '망 유지보수·전력·인건비·마케팅 등 매년 반복 지출되는 경상 운영비' },
+        'DBO': { label: '설계·구축·운영', desc: '외부 파트너가 자산을 소유하고 사업자는 설계·구축·운영만 맡아 자본 부담을 분산하는 모델' },
+        '소버린 AI': { label: '자주적 AI', desc: '외부 빅테크 종속을 줄이고 자체 데이터·인프라 기반으로 통제·운영하는 AI 체계' },
+        '락인(Lock-in)': { label: '고객 고착화', desc: '차별화된 AI·서비스 경험으로 고객 이탈을 막고 지속 이용하게 묶어두는 효과' },
+        'Lock-in': { label: '고객 고착화', desc: '차별화된 AI·서비스 경험으로 고객 이탈을 막고 지속 이용하게 묶어두는 효과' },
+        'ARPU 방어': { label: '가입자당 평균 매출 유지', desc: '요금 경쟁 속에서도 AI 부가서비스로 1인당 매출 하락을 방어하는 전략' },
+        'ARPU': { label: '가입자당 평균 매출', desc: '가입자 1인에게서 벌어들이는 평균 매출 지표' },
+        'ROI': { label: '투자수익률', desc: '투입 투자금 대비 이익 비율로, 선별적 망 투자의 판단 기준' },
+        'EBITDA': { label: '상각전영업이익', desc: '이자·세금·감가상각비 차감 전 영업이익으로, 실질 현금 창출력 및 자체 투자 여력 지표' },
+        '5G SA': { label: '5G 단독모드', desc: 'LTE 혼용 없이 5G 전용 코어망으로 구동해 초저지연·슬라이싱을 구현하는 규격' },
+        '제로트러스트': { label: 'Zero Trust 보안', desc: '내·외부를 막론하고 매 접근마다 신원·권한을 검증하는 차세대 보안 아키텍처' },
+        'NCR': { label: '부적합 보고서', desc: '안전·품질·작업등록 위반 시 발행되는 감점 지표 (Non-Conformance Report)' },
+        'TBM': { label: '작업 전 안전점검회의', desc: '현장 투입 전 위험요인·보호구·절차를 공유하는 활동' },
+        'NTOSS': { label: '통신망 운영지원시스템', desc: '선로·장비 DB와 작업 이력을 관리하는 LGU+ 핵심 망 운영 시스템' },
+        'AX': { label: 'AI 전환', desc: '업무·네트워크·서비스 전반에 AI를 내재화해 생산성과 수익 구조를 혁신하는 전환' }
+      };
+
+      const TERM_KEYS = Object.keys(TERM_DEFS).sort((a, b) => b.length - a.length);
+      const TERM_REGEX = new RegExp(TERM_KEYS.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+      const ASCII_ALNUM = /[A-Za-z0-9]/;
+
+      function isValidTermMatch(text, term, startIdx) {
+        const first = term[0];
+        const last = term[term.length - 1];
+        if (ASCII_ALNUM.test(first) && startIdx > 0 && ASCII_ALNUM.test(text[startIdx - 1])) return false;
+        if (ASCII_ALNUM.test(last) && startIdx + term.length < text.length && ASCII_ALNUM.test(text[startIdx + term.length])) return false;
+        return true;
+      }
+
+      function unwrapTermTips(root) {
+        if (!root) return;
+        Array.from(root.querySelectorAll('.term-tip')).forEach((span) => {
+          const parent = span.parentNode;
+          if (!parent) return;
+          while (span.firstChild) parent.insertBefore(span.firstChild, span);
+          parent.removeChild(span);
+          parent.normalize();
+        });
+      }
+
+      function applyTermTips() {
+        if (editMode) return;
+        unwrapTermTips(deck);
+        slides.forEach((slideEl) => {
+          const walker = document.createTreeWalker(slideEl, NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+              if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+              const parent = node.parentElement;
+              if (!parent || parent.closest('.ref-wrap, .term-tip, [data-count], script, style, svg, canvas, button, a')) return NodeFilter.FILTER_REJECT;
+              return NodeFilter.FILTER_ACCEPT;
+            }
+          });
+          const textNodes = [];
+          let n;
+          while ((n = walker.nextNode())) textNodes.push(n);
+          textNodes.forEach((textNode) => {
+            const text = textNode.nodeValue;
+            TERM_REGEX.lastIndex = 0;
+            let match, lastEnd = 0, frag = null;
+            while ((match = TERM_REGEX.exec(text)) !== null) {
+              const term = match[0], idx = match.index;
+              if (!isValidTermMatch(text, term, idx)) continue;
+              if (!frag) frag = document.createDocumentFragment();
+              if (idx > lastEnd) frag.appendChild(document.createTextNode(text.slice(lastEnd, idx)));
+              const span = document.createElement('span');
+              span.className = 'term-tip';
+              span.setAttribute('data-term', term);
+              span.setAttribute('tabindex', '0');
+              span.textContent = term;
+              frag.appendChild(span);
+              lastEnd = idx + term.length;
+            }
+            if (frag) {
+              if (lastEnd < text.length) frag.appendChild(document.createTextNode(text.slice(lastEnd)));
+              textNode.parentNode.replaceChild(frag, textNode);
+            }
+          });
+        });
+      }
+
+      function showTermTooltip(el, isPinned) {
+        if (editMode || !el) return;
+        const key = el.getAttribute('data-term');
+        const def = TERM_DEFS[key];
+        if (!def) return;
+        if (activeTipEl && activeTipEl !== el) activeTipEl.classList.remove('active-tip');
+        activeTipEl = el;
+        tipPinned = !!isPinned;
+        el.classList.add('active-tip');
+        termTtBadge.textContent = key;
+        termTtLabel.textContent = def.label;
+        termTtDesc.textContent = def.desc;
+        termTooltip.classList.remove('pos-top', 'pos-bottom');
+        termTooltip.style.left = '-9999px';
+        termTooltip.style.top = '-9999px';
+        termTooltip.setAttribute('aria-hidden', 'false');
+        termTooltip.classList.add('show');
+
+        const rect = el.getBoundingClientRect();
+        const tipW = termTooltip.offsetWidth, tipH = termTooltip.offsetHeight;
+        let placeTop = true;
+        let top = rect.top - tipH - 10;
+        if (top < 56) { top = rect.bottom + 10; placeTop = false; }
+        const termCenterX = rect.left + rect.width / 2;
+        const left = Math.max(10, Math.min(window.innerWidth - tipW - 10, termCenterX - tipW / 2));
+        termTooltip.style.setProperty('--arrow-x', `${Math.max(16, Math.min(tipW - 16, termCenterX - left))}px`);
+        termTooltip.style.left = `${Math.round(left)}px`;
+        termTooltip.style.top = `${Math.round(top)}px`;
+        termTooltip.classList.add(placeTop ? 'pos-top' : 'pos-bottom');
+      }
+
+      function hideTermTooltip() {
+        if (activeTipEl) { activeTipEl.classList.remove('active-tip'); activeTipEl = null; }
+        tipPinned = false;
+        termTooltip.setAttribute('aria-hidden', 'true');
+        termTooltip.classList.remove('show', 'pos-top', 'pos-bottom');
+      }
+
+      deck.addEventListener('mouseover', (e) => {
+        if (editMode || !e.target || !e.target.closest) return;
+        const tip = e.target.closest('.term-tip');
+        if (tip && !(tipPinned && activeTipEl === tip)) showTermTooltip(tip, false);
+      });
+      deck.addEventListener('mouseout', (e) => {
+        if (!e.target || !e.target.closest) return;
+        const tip = e.target.closest('.term-tip');
+        if (tip && !(e.relatedTarget && tip.contains(e.relatedTarget)) && !(tipPinned && activeTipEl === tip)) hideTermTooltip();
+      });
+      deck.addEventListener('click', (e) => {
+        if (editMode || !e.target || !e.target.closest) return;
+        const tip = e.target.closest('.term-tip');
+        if (!tip) return;
+        e.stopPropagation();
+        document.querySelectorAll('.ref-wrap.open').forEach((w) => w.classList.remove('open'));
+        if (tipPinned && activeTipEl === tip) hideTermTooltip();
+        else showTermTooltip(tip, true);
+      });
+
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2100);
+      }
+
+      /* 1. 좌측 드로어 & 상단 드롭다운 */
+      function buildNavigation() {
+        drawerList.innerHTML = '';
+        slideSelect.innerHTML = '';
+        slides.forEach((slide, i) => {
+          const title = slide.getAttribute('data-title') || `슬라이드 ${i + 1}`;
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'drawer-item' + (i === current ? ' active' : '');
+          item.innerHTML = `<span class="drawer-num">${i + 1}</span><span class="drawer-title">${title}</span>`;
+          item.title = `${i + 1}. ${title}`;
+          item.addEventListener('click', () => {
+            goTo(i);
+            if (mobileMode || window.innerWidth <= 880) closeDrawer();
+          });
+          drawerList.appendChild(item);
+
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = `${i + 1} / ${slides.length} — ${title}`;
+          if (i === current) opt.selected = true;
+          slideSelect.appendChild(opt);
+        });
+      }
+
+      function syncNavigation() {
+        const items = drawerList.querySelectorAll('.drawer-item');
+        items.forEach((el, i) => {
+          const isActive = i === current;
+          el.classList.toggle('active', isActive);
+          if (isActive && el.scrollIntoView) {
+            el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        });
+        slideSelect.value = String(current);
+        const counterText = `${current + 1} / ${slides.length}`;
+        slideCounter.textContent = counterText;
+        progressFill.style.width = `${((current + 1) / slides.length) * 100}%`;
+        const atStart = current === 0;
+        const atEnd = current === slides.length - 1;
+        btnPrev.disabled = atStart;
+        btnNext.disabled = atEnd;
+      }
+
+      function openDrawer() {
+        drawer.classList.remove('closed');
+        btnToggleDrawer.classList.add('active');
+        if (mobileMode || window.innerWidth <= 880) drawerBackdrop.classList.add('open');
+        setTimeout(fitSlide, 230);
+      }
+
+      function closeDrawer() {
+        drawer.classList.add('closed');
+        btnToggleDrawer.classList.remove('active');
+        drawerBackdrop.classList.remove('open');
+        setTimeout(fitSlide, 230);
+      }
+
+      btnToggleDrawer.addEventListener('click', () => {
+        if (drawer.classList.contains('closed')) openDrawer();
+        else closeDrawer();
+      });
+      drawerBackdrop.addEventListener('click', closeDrawer);
+
+      /* 2. 4:3 자동 스케일링 */
+      function fitSlide() {
+        if (mobileMode) {
+          deck.style.transform = 'none';
+          return;
+        }
+        const isFS = !!(document.fullscreenElement || document.webkitFullscreenElement || document.body.classList.contains('presentation-mode'));
+        const pad = isFS ? 0 : 28;
+        const availW = Math.max(200, (stageWrap.clientWidth || window.innerWidth) - pad);
+        const availH = Math.max(150, (stageWrap.clientHeight || window.innerHeight - 53) - pad);
+        const scale = Math.min(availW / 1024, availH / 768);
+        deck.style.transform = `scale(${Math.max(0.2, scale)})`;
+      }
+
+      /* 3. 모바일 보기 전환 */
+      function setMobileMode(enabled) {
+        mobileMode = !!enabled;
+        document.body.classList.toggle('mobile-mode', mobileMode);
+        btnMobileView.classList.toggle('active-mode', mobileMode);
+        btnMobileView.innerHTML = mobileMode
+          ? '🖥️ <span class="btn-lbl">4:3 보기</span>'
+          : '📱 <span class="btn-lbl">모바일</span>';
+        if (mobileMode) closeDrawer();
+        fitSlide();
+        if (current === 2) setTimeout(renderInvestChart, 90);
+        showToast(mobileMode ? '모바일 맞춤 보기로 전환되었습니다' : '4:3 고정 비율 보기로 전환되었습니다');
+      }
+      btnMobileView.addEventListener('click', () => setMobileMode(!mobileMode));
+
+      /* 4. 3페이지 KPI 숫자 카운트업 */
+      function runCountUp(slideEl) {
+        if (!slideEl || editMode) return;
+        const targets = slideEl.querySelectorAll('[data-count]');
+        targets.forEach((el) => {
+          const targetVal = Number(el.getAttribute('data-count'));
+          const prefix = el.getAttribute('data-prefix') || '';
+          const suffix = el.getAttribute('data-suffix') || '';
+          const fmt = el.getAttribute('data-format') || '';
+          if (!Number.isFinite(targetVal)) return;
+          const start = performance.now();
+          const duration = 650;
+          function tick(now) {
+            const t = Math.min(1, (now - start) / duration);
+            const eased = 1 - Math.pow(1 - t, 3);
+            const val = Math.round(targetVal * eased);
+            if (fmt === 'jo') {
+              if (val >= 10000) {
+                const jo = Math.floor(val / 10000);
+                const rem = (val % 10000).toLocaleString();
+                el.textContent = `${jo}조 ${rem}${suffix}`;
+              } else {
+                el.textContent = `${val.toLocaleString()}${suffix}`;
+              }
+            } else {
+              el.textContent = `${prefix}${val}${suffix}`;
+            }
+            if (t < 1) requestAnimationFrame(tick);
+          }
+          requestAnimationFrame(tick);
+        });
+      }
+
+      /* 5. 3페이지 Chart.js 막대 그래프 */
+      const topLabelPlugin = {
+        id: 'topLabelPlugin',
+        afterDatasetsDraw(chart) {
+          const { ctx } = chart;
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillStyle = '#222222';
+          ctx.font = 'bold 12px "LG Smart_H2.0 Bold", "Malgun Gothic", sans-serif';
+          const meta = chart.getDatasetMeta(0);
+          meta.data.forEach((bar, i) => {
+            const val = chart.data.datasets[0].data[i];
+            ctx.fillText(`${Number(val).toLocaleString()}억`, bar.x, bar.y - 6);
+          });
+          ctx.restore();
+        }
+      };
+
+      function renderInvestChart() {
+        const canvas = document.getElementById('chartInvest');
+        if (!canvas || typeof Chart === 'undefined') return;
+        if (investChart) {
+          investChart.destroy();
+          investChart = null;
+        }
+        const w = mobileMode ? Math.max(240, Math.min(440, (canvas.parentElement.clientWidth || 320) - 8)) : 432;
+        const h = mobileMode ? 220 : 370;
+        canvas.width = w;
+        canvas.height = h;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
+
+        investChart = new Chart(canvas, {
+          type: 'bar',
+          data: {
+            labels: [['파주 AIDC', '(2~4동 핵심)'], ['정보보안', '(5개년 총 투자)'], ['정보보안', '(연평균 투자)']],
+            datasets: [{
+              label: '투자 규모 (억 원)',
+              data: [13489, 7000, 1400],
+              backgroundColor: ['#C80064', '#2B3A4A', '#7F7F7F'],
+              hoverBackgroundColor: ['#9E004F', '#1E2936', '#666666'],
+              borderRadius: 7,
+              barThickness: mobileMode ? 38 : 56
+            }]
+          },
+          options: {
+            responsive: false,
+            maintainAspectRatio: false,
+            animation: { duration: 680, easing: 'easeOutQuart' },
+            layout: { padding: { top: 26, right: 8, bottom: 4, left: 4 } },
+            plugins: {
+              legend: { display: false },
+              tooltip: { callbacks: { label: (c) => ` ${c.parsed.y.toLocaleString()}억 원` } }
+            },
+            scales: {
+              y: { beginAtZero: true, max: 16000, ticks: { callback: (v) => v.toLocaleString() + '억' }, grid: { color: '#ECEFF3' } },
+              x: { grid: { display: false }, ticks: { font: { size: 11.5, weight: 'bold' } } }
+            }
+          },
+          plugins: [topLabelPlugin]
+        });
+      }
+
+      /* 6. 애니메이션 다시 재생 버튼 */
+      function replayCurrentAnimation() {
+        const activeSlide = slides[current];
+        if (!activeSlide) return;
+
+        const animNodes = activeSlide.querySelectorAll('.anim-up, .anim-pop');
+        animNodes.forEach((el) => {
+          el.style.animation = 'none';
+        });
+        void activeSlide.offsetWidth;
+        animNodes.forEach((el) => {
+          el.style.animation = '';
+        });
+
+        activeSlide.classList.remove('active');
+        void activeSlide.offsetWidth;
+        activeSlide.classList.add('active');
+
+        runCountUp(activeSlide);
+        if (current === 2) renderInvestChart();
+
+        btnReplayAnim.classList.add('anim-pulse');
+        clearTimeout(animPulseTimer);
+        animPulseTimer = setTimeout(() => btnReplayAnim.classList.remove('anim-pulse'), 750);
+        showToast(`${current + 1}페이지 애니메이션을 다시 재생했습니다`);
+      }
+      btnReplayAnim.addEventListener('click', replayCurrentAnimation);
+
+      /* 7. 슬라이드 이동 */
+      function goTo(idx) {
+        current = Math.max(0, Math.min(slides.length - 1, idx));
+        slides.forEach((s, i) => s.classList.toggle('active', i === current));
+        syncNavigation();
+        if (mobileMode) stageWrap.scrollTop = 0;
+        runCountUp(slides[current]);
+        if (current === 2) setTimeout(renderInvestChart, 60);
+      }
+
+      btnPrev.addEventListener('click', () => goTo(current - 1));
+      btnNext.addEventListener('click', () => goTo(current + 1));
+      slideSelect.addEventListener('change', (e) => goTo(Number(e.target.value)));
+
+      /* 8. 발표 모드 */
+      function syncFullscreenUI() {
+        const isActive = !!(document.fullscreenElement || document.webkitFullscreenElement || document.body.classList.contains('presentation-mode'));
+        btnFullscreen.classList.toggle('active-mode', isActive);
+        btnFullscreen.innerHTML = isActive
+          ? '✕ <span class="btn-lbl">발표 종료 (F)</span>'
+          : '⛶ <span class="btn-lbl">발표 모드 (F)</span>';
+      }
+
+      async function exitPresentationMode() {
+        const isNativeFS = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        try {
+          if (isNativeFS && document.exitFullscreen) await document.exitFullscreen();
+          else if (isNativeFS && document.webkitExitFullscreen) await document.webkitExitFullscreen();
+        } catch (_) {}
+        document.body.classList.remove('presentation-mode');
+        syncFullscreenUI();
+        fitSlide();
+      }
+
+      async function toggleFullscreen() {
+        const isNativeFS = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        const isPseudoFS = document.body.classList.contains('presentation-mode');
+        if (isNativeFS || isPseudoFS) {
+          await exitPresentationMode();
+          return;
+        }
+        closeDrawer();
+        let entered = false;
+        try {
+          const req = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+          if (req) {
+            await Promise.resolve(req.call(document.documentElement));
+            entered = !!(document.fullscreenElement || document.webkitFullscreenElement);
+          }
+        } catch (_) { entered = false; }
+        if (!entered) document.body.classList.add('presentation-mode');
+        syncFullscreenUI();
+        fitSlide();
+      }
+      btnFullscreen.addEventListener('click', toggleFullscreen);
+
+      /* 9. 키보드 단축키 */
+      document.addEventListener('keydown', (e) => {
+        if (editMode || resetModal.classList.contains('open')) return;
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+          e.preventDefault();
+          goTo(current + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          goTo(current - 1);
+        } else if (e.key === 'f' || e.key === 'F') {
+          toggleFullscreen();
+        } else if (e.key === 'Escape') {
+          if (document.body.classList.contains('presentation-mode')) {
+            document.body.classList.remove('presentation-mode');
+            fitSlide();
+          } else if ((mobileMode || window.innerWidth <= 880) && !drawer.classList.contains('closed')) {
+            closeDrawer();
+          }
+        }
+      });
+
+      /* 10. 글자 직접 수정 + localStorage + 원본 복원 + HTML 저장 */
+      unwrapTermTips(deck);
+      const editables = Array.from(document.querySelectorAll('[data-editable="true"]'));
+      const originals = editables.map((el) => el.innerHTML);
+
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        if (Array.isArray(saved) && saved.length === editables.length) {
+          editables.forEach((el, i) => { el.innerHTML = saved[i]; });
+        }
+      } catch (_) {}
+      applyTermTips();
+
+      function saveEdits() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(editables.map((el) => el.innerHTML))); } catch (_) {}
+      }
+      editables.forEach((el) => el.addEventListener('input', saveEdits));
+
+      btnEdit.addEventListener('click', () => {
+        editMode = !editMode;
+        if (editMode) {
+          hideTermTooltip();
+          unwrapTermTips(deck);
+        }
+        document.body.classList.toggle('edit-mode', editMode);
+        editables.forEach((el) => el.setAttribute('contenteditable', editMode ? 'true' : 'false'));
+        btnEdit.classList.toggle('edit-active', editMode);
+        btnEdit.innerHTML = editMode ? '✏️ <span class="btn-lbl">글자 수정 ON</span>' : '✏️ <span class="btn-lbl">글자 수정</span>';
+        if (!editMode) {
+          saveEdits();
+          applyTermTips();
+        }
+        showToast(editMode ? '글자 수정 모드가 켜졌습니다' : '수정 내용이 자동 저장되었습니다');
+      });
+
+      btnReset.addEventListener('click', () => resetModal.classList.add('open'));
+      document.getElementById('btnCancelReset').addEventListener('click', () => resetModal.classList.remove('open'));
+      resetModal.addEventListener('click', (e) => { if (e.target === resetModal) resetModal.classList.remove('open'); });
+      document.getElementById('btnConfirmReset').addEventListener('click', () => {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        editables.forEach((el, i) => { el.innerHTML = originals[i]; });
+        resetModal.classList.remove('open');
+        showToast('원본 내용으로 복원되었습니다');
+      });
+
+      btnSaveHtml.addEventListener('click', () => {
+        if (editMode) btnEdit.click();
+        const docClone = document.documentElement.cloneNode(true);
+        const cloneBody = docClone.querySelector('body');
+        if (cloneBody) cloneBody.classList.remove('presentation-mode', 'edit-mode', 'mobile-mode');
+        const cloneDrawerList = docClone.querySelector('#drawerList');
+        if (cloneDrawerList) cloneDrawerList.innerHTML = '';
+        const cloneSelect = docClone.querySelector('#slideSelect');
+        if (cloneSelect) cloneSelect.innerHTML = '';
+        docClone.querySelectorAll('.slide').forEach((s, i) => s.classList.toggle('active', i === 0));
+        docClone.querySelectorAll('[contenteditable]').forEach((el) => el.setAttribute('contenteditable', 'false'));
+
+        const blob = new Blob(['<!DOCTYPE html>\n' + docClone.outerHTML], { type: 'text/html;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '27년_LGU+_사업투자_방향성_발표슬라이드_4x3.html';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        showToast('수정된 HTML 파일이 저장되었습니다');
+      });
+
+      window.addEventListener('resize', fitSlide);
+      document.addEventListener('fullscreenchange', () => { syncFullscreenUI(); fitSlide(); });
+      document.addEventListener('webkitfullscreenchange', () => { syncFullscreenUI(); fitSlide(); });
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fitSlide).observe(stageWrap);
+
+      /* 초기 실행 */
+      buildNavigation();
+      syncNavigation();
+      fitSlide();
+      window.addEventListener('load', () => {
+        fitSlide();
+        runCountUp(slides[0]);
+      });
+    })();
+  </script>
+
+</body></html>
